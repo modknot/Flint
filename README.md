@@ -141,6 +141,18 @@ docs/language-v0.1.md language v0.1 surface and rules
 docs/codegen.md       C backend subset and self-hosting path
 ```
 
+## Releases
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. The workflow builds
+and tests on Windows, Linux, and macOS, packages the front end (and the
+Windows C seed), and uploads the packages as workflow artifacts.
+
+Publishing the GitHub release is gated on repository variable
+`FLINT_SELFHOST=true` and a successful `scripts/selfhost.sh` run. This prevents
+a front-end preview from being published as a self-hosted compiler release.
+Once the self-host chain exists, set the variable and the same tag workflow
+will publish the tested archives automatically.
+
 ## Next
 
 - Extend borrow checking with lifetimes, non-lexical lifetimes, and partial

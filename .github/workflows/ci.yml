@@ -24,3 +24,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./build-lang.ps1
+
+      - name: Build and smoke-test C seed on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build.ps1
+
+  selfhost:
+    name: Self-host chain
+    if: ${{ vars.FLINT_SELFHOST == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host front end
+        run: sh build-lang.sh
+      - name: Run self-host chain
+        run: sh scripts/selfhost.sh

@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flint-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test on Unix
+        if: runner.os != 'Windows'
+        run: sh build-lang.sh
+
+      - name: Package Unix
+        if: runner.os != 'Windows'
+        run: |
+          name="flint-${RUNNER_OS}"
+          mkdir -p "dist/$name"
+          cp build/flintc "dist/$name/"
+          cp README.md LICENSE "dist/$name/"
+          cp docs/*.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+      - name: Build and test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build-lang.ps1
+
+      - name: Build C seed on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "flint-$env:RUNNER_OS"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item build/flintc.exe "dist/$name/"
+          Copy-Item build/flintc0.exe "dist/$name/"
+          Copy-Item README.md, LICENSE "dist/$name/"
+          Copy-Item docs/*.md "dist/$name/"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+
+      - name: Upload Unix archive
+        if: runner.os != 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: flint-${{ runner.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Windows archive
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: flint-${{ runner.os }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  selfhost:
+    name: Self-host chain
+    if: ${{ vars.FLINT_SELFHOST == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host front end
+        run: sh build-lang.sh
+      - name: Run self-host chain
+        run: sh scripts/selfhost.sh
+
+  publish:
+    name: Publish release
+    needs:
+      - build
+      - selfhost
+    if: ${{ vars.FLINT_SELFHOST == 'true' && always() && needs.build.result == 'success' && needs.selfhost.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: flint-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify packages
+        run: |
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -gt 0
+          ls -l dist
+
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "release tag is empty" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --generate-notes --title "Flint $TAG"
+          fi

@@ -1,0 +1,3 @@
+*.fl linguist-language=Flint
+*.c linguist-language=C
+*.sh linguist-language=Shell

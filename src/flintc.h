@@ -82,6 +82,7 @@ typedef enum {
     TOK_KW_AS,
     TOK_KW_IMPL,
     TOK_KW_TRAIT,
+    TOK_KW_FOR,
     TOK_KW_MOD,
     TOK_KW_USE,
     TOK_KW_PUB
@@ -106,6 +107,7 @@ typedef enum {
     TY_ERROR = 0,
     TY_PRIMITIVE,
     TY_NAMED,
+    TY_PARAM,
     TY_REFERENCE,
     TY_POINTER,
     TY_ARRAY,
@@ -117,6 +119,8 @@ struct Type {
     TypeKind kind;
     const char *name;
     Type *element;
+    Type **args;
+    int arg_count;
     long long length;
     int is_mut;
 };
@@ -124,6 +128,8 @@ struct Type {
 Type *ty_new(TypeKind kind);
 Type *ty_primitive(const char *name);
 Type *ty_named(const char *name);
+Type *ty_named_args(const char *name, Type **args, int arg_count);
+Type *ty_param(const char *name);
 Type *ty_reference(Type *element, int is_mut);
 Type *ty_pointer(Type *element, int is_mut);
 Type *ty_array(Type *element, long long length);
@@ -212,6 +218,8 @@ typedef struct {
     const char *name;
     Expr **args;
     int count;
+    Type **type_args;
+    int type_arg_count;
 } CallExpr;
 
 typedef struct {
@@ -228,6 +236,8 @@ typedef struct {
     const char *type_name;
     FieldInit *fields;
     int count;
+    Type **type_args;
+    int type_arg_count;
 } StructLitExpr;
 
 typedef struct {
@@ -235,6 +245,8 @@ typedef struct {
     const char *variant;
     Expr **args;
     int count;
+    Type **type_args;
+    int type_arg_count;
 } EnumLitExpr;
 
 struct Expr {
@@ -333,8 +345,16 @@ typedef struct {
 
 typedef struct {
     const char *name;
+    const char *trait_name;
+    Loc loc;
+} TypeParam;
+
+typedef struct {
+    const char *name;
     Field *fields;
     int field_count;
+    TypeParam *type_params;
+    int type_param_count;
     Loc loc;
 } StructDecl;
 
@@ -349,11 +369,15 @@ typedef struct {
     const char *name;
     EnumVariant *variants;
     int variant_count;
+    TypeParam *type_params;
+    int type_param_count;
     Loc loc;
 } EnumDecl;
 
 typedef struct {
     const char *name;
+    TypeParam *type_params;
+    int type_param_count;
     Param *params;
     int param_count;
     Type *return_type;
@@ -362,12 +386,27 @@ typedef struct {
 } FnDecl;
 
 typedef struct {
+    const char *name;
+    Loc loc;
+} TraitDecl;
+
+typedef struct {
+    const char *trait_name;
+    Type *target;
+    Loc loc;
+} ImplDecl;
+
+typedef struct {
     StructDecl *structs;
     int struct_count;
     EnumDecl *enums;
     int enum_count;
     FnDecl *functions;
     int function_count;
+    TraitDecl *traits;
+    int trait_count;
+    ImplDecl *impls;
+    int impl_count;
 } Program;
 
 /* ------------------------------------------------------------------------- */

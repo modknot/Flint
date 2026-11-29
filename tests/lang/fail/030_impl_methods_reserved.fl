@@ -1,0 +1,10 @@
+trait Marker {
+}
+
+struct Point {
+    x: i64,
+}
+
+impl Marker for Point {
+    fn value(self) -> i64;
+}

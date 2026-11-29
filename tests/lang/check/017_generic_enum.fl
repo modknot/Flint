@@ -1,0 +1,16 @@
+enum Option<T> {
+    None,
+    Some(T),
+}
+
+fn unwrap_or<T>(o: Option<T>, d: T) -> T {
+    return match o {
+        Option::Some(v) => v,
+        Option::None => d,
+    };
+}
+
+fn main() -> i64 {
+    let x: Option<i64> = Option::<i64>::Some(7);
+    return unwrap_or::<i64>(x, 0);
+}

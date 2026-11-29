@@ -17,13 +17,16 @@ Language v0.1 front end:
   `util.c`, `main.c`, with `flintc.h`.
 - Accepts `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
   and `match` over enums.
+- Supports generic functions, structs, and enums with explicit type arguments.
+- Supports marker traits and generic bounds: `trait Numeric {}`,
+  `impl Numeric for i64 {}`, `fn f<T: Numeric>(x: T)`.
 - Checks calls, field access, indexing, struct/enum construction, argument
   types, return types, duplicate names, missing returns, enum match
-  exhaustiveness, and use-after-move for non-copy values.
+  exhaustiveness, use-after-move for non-copy values, and trait bounds.
 - Reports line/column diagnostics.
-- Test corpus: `tests/lang/check` and `tests/lang/fail` (33 cases).
-- No code generation yet. Generics, traits, references, and borrow checking
-  are later passes.
+- Test corpus: `tests/lang/check` and `tests/lang/fail` (51 cases).
+- No code generation yet. Trait methods, references, and borrow checking are
+  later passes.
 
 Bootstrap track:
 
@@ -50,7 +53,7 @@ pwsh -NoProfile -File build-lang.ps1
 Expected tail:
 
 ```text
-[lang] 33 passed, 0 failed
+[lang] 51 passed, 0 failed
 ```
 
 C seed bootstrap:
@@ -88,11 +91,11 @@ docs/language-v0.1.md language v0.1 surface and rules
 
 ## Next
 
-- Add generics and static traits, then references and borrow checking.
+- Add trait methods and static method dispatch.
+- Add references and borrow checking.
 - Add a small C backend and a freestanding target plan.
 - Grow the C seed only as far as needed to compile the Flint compiler.
 - Run stage1 -> stage2 -> stage3 and require stage2 == stage3.
-- Add move checking before borrow checking.
 
 ## License
 

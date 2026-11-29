@@ -66,6 +66,7 @@ const char *token_kind_name(TokenKind kind) {
         case TOK_KW_AS: return "'as'";
         case TOK_KW_IMPL: return "'impl'";
         case TOK_KW_TRAIT: return "'trait'";
+        case TOK_KW_FOR: return "'for'";
         case TOK_KW_MOD: return "'mod'";
         case TOK_KW_USE: return "'use'";
         case TOK_KW_PUB: return "'pub'";
@@ -96,6 +97,7 @@ static TokenKind keyword_kind(const char *s, int length) {
         {"as", TOK_KW_AS},
         {"impl", TOK_KW_IMPL},
         {"trait", TOK_KW_TRAIT},
+        {"for", TOK_KW_FOR},
         {"mod", TOK_KW_MOD},
         {"use", TOK_KW_USE},
         {"pub", TOK_KW_PUB},

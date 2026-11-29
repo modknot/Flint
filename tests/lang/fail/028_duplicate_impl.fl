@@ -1,0 +1,8 @@
+trait Marker {
+}
+
+impl Marker for i64 {
+}
+
+impl Marker for i64 {
+}

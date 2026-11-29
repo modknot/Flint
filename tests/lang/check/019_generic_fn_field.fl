@@ -1,0 +1,12 @@
+struct Box<T> {
+    value: T,
+}
+
+fn get<T>(b: Box<T>) -> T {
+    return b.value;
+}
+
+fn main() -> i64 {
+    let b: Box<i64> = Box::<i64> { value: 7 };
+    return get::<i64>(b);
+}

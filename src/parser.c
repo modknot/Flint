@@ -94,6 +94,16 @@ static void push_param(Param **params, int *count, Param param) {
     (*params)[(*count)++] = param;
 }
 
+static void push_type_param(TypeParam **params, int *count, TypeParam param) {
+    *params = xrealloc(*params, sizeof(TypeParam) * (size_t)(*count + 1));
+    (*params)[(*count)++] = param;
+}
+
+static void push_type_arg(Type ***args, int *count, Type *type) {
+    *args = xrealloc(*args, sizeof(Type *) * (size_t)(*count + 1));
+    (*args)[(*count)++] = type;
+}
+
 static void push_variant(EnumVariant **variants, int *count, EnumVariant variant) {
     *variants = xrealloc(*variants, sizeof(EnumVariant) * (size_t)(*count + 1));
     (*variants)[(*count)++] = variant;
@@ -124,9 +134,54 @@ static void push_function(Program *program, FnDecl decl) {
     program->functions[program->function_count++] = decl;
 }
 
+static void push_trait(Program *program, TraitDecl decl) {
+    program->traits = xrealloc(program->traits, sizeof(TraitDecl) * (size_t)(program->trait_count + 1));
+    program->traits[program->trait_count++] = decl;
+}
+
+static void push_impl(Program *program, ImplDecl decl) {
+    program->impls = xrealloc(program->impls, sizeof(ImplDecl) * (size_t)(program->impl_count + 1));
+    program->impls[program->impl_count++] = decl;
+}
+
 static Type *parse_type(Parser *parser);
 
 static Expr *parse_expr(Parser *parser, int min_precedence, bool allow_struct_lit);
+
+static void parse_type_param_list(Parser *parser, TypeParam **params, int *count) {
+    if (!parser_match(parser, TOK_LT)) return;
+    if (parser_check(parser, TOK_GT)) {
+        fail_at(parser_peek(parser)->loc, "expected a type parameter");
+    }
+    while (true) {
+        Token *name = parser_expect_ident(parser, "type parameter name");
+        TypeParam param;
+        memset(&param, 0, sizeof(param));
+        param.name = token_name(name);
+        param.loc = name->loc;
+        if (parser_match(parser, TOK_COLON)) {
+            Token *bound = parser_expect_ident(parser, "trait name");
+            param.trait_name = token_name(bound);
+        }
+        push_type_param(params, count, param);
+        if (!parser_match(parser, TOK_COMMA)) break;
+        if (parser_check(parser, TOK_GT)) break;
+    }
+    parser_expect(parser, TOK_GT, "'>'");
+}
+
+static void parse_type_arg_list(Parser *parser, Type ***args, int *count) {
+    parser_expect(parser, TOK_LT, "'<'");
+    if (parser_check(parser, TOK_GT)) {
+        fail_at(parser_peek(parser)->loc, "expected a type argument");
+    }
+    while (true) {
+        push_type_arg(args, count, parse_type(parser));
+        if (!parser_match(parser, TOK_COMMA)) break;
+        if (parser_check(parser, TOK_GT)) break;
+    }
+    parser_expect(parser, TOK_GT, "'>'");
+}
 
 static Type *parse_type(Parser *parser) {
     if (parser_match(parser, TOK_AMP)) {
@@ -149,6 +204,12 @@ static Type *parse_type(Parser *parser) {
         const char *name = token_name(token);
         if (strcmp(name, "void") == 0) return ty_void();
         if (is_primitive_name(name)) return ty_primitive(name);
+        if (parser_check(parser, TOK_LT)) {
+            Type **args = NULL;
+            int arg_count = 0;
+            parse_type_arg_list(parser, &args, &arg_count);
+            return ty_named_args(name, args, arg_count);
+        }
         return ty_named(name);
     }
     fail_at(parser_peek(parser)->loc, "expected a type, got %s",
@@ -265,6 +326,67 @@ static Expr *parse_match_expr(Parser *parser) {
     return expr;
 }
 
+static Expr *parse_call_body(Parser *parser, Loc loc, const char *name,
+                             Type **type_args, int type_arg_count) {
+    Expr *expr = new_expr(EXPR_CALL, loc);
+    expr->as.call.name = name;
+    expr->as.call.type_args = type_args;
+    expr->as.call.type_arg_count = type_arg_count;
+    Expr **args = NULL;
+    int count = 0;
+    parse_call_args(parser, &args, &count);
+    expr->as.call.args = args;
+    expr->as.call.count = count;
+    return expr;
+}
+
+static Expr *parse_struct_lit_body(Parser *parser, Loc loc, const char *name,
+                                   Type **type_args, int type_arg_count) {
+    parser_expect(parser, TOK_LBRACE, "'{'");
+    Expr *expr = new_expr(EXPR_STRUCT_LIT, loc);
+    expr->as.struct_lit.type_name = name;
+    expr->as.struct_lit.type_args = type_args;
+    expr->as.struct_lit.type_arg_count = type_arg_count;
+    FieldInit *fields = NULL;
+    int count = 0;
+    if (!parser_check(parser, TOK_RBRACE)) {
+        while (true) {
+            Token *field = parser_expect_ident(parser, "field name");
+            parser_expect(parser, TOK_COLON, "':'");
+            Expr *value = parse_expr(parser, 1, true);
+            FieldInit init;
+            init.name = token_name(field);
+            init.value = value;
+            init.loc = field->loc;
+            push_field_init(&fields, &count, init);
+            if (!parser_match(parser, TOK_COMMA)) break;
+            if (parser_check(parser, TOK_RBRACE)) break;
+        }
+    }
+    parser_expect(parser, TOK_RBRACE, "'}'");
+    expr->as.struct_lit.fields = fields;
+    expr->as.struct_lit.count = count;
+    return expr;
+}
+
+static Expr *parse_enum_lit_body(Parser *parser, Loc loc, const char *name,
+                                 Type **type_args, int type_arg_count) {
+    Token *variant = parser_expect_ident(parser, "enum variant");
+    Expr *expr = new_expr(EXPR_ENUM_LIT, loc);
+    expr->as.enum_lit.enum_name = name;
+    expr->as.enum_lit.variant = token_name(variant);
+    expr->as.enum_lit.type_args = type_args;
+    expr->as.enum_lit.type_arg_count = type_arg_count;
+    if (parser_check(parser, TOK_LPAREN)) {
+        Expr **args = NULL;
+        int count = 0;
+        parse_call_args(parser, &args, &count);
+        expr->as.enum_lit.args = args;
+        expr->as.enum_lit.count = count;
+    }
+    return expr;
+}
+
 static Expr *parse_primary(Parser *parser, bool allow_struct_lit) {
     Token *token = parser_peek(parser);
     if (token->kind == TOK_KW_MATCH) {
@@ -293,55 +415,30 @@ static Expr *parse_primary(Parser *parser, bool allow_struct_lit) {
         const char *name = token_name(token);
 
         if (parser_match(parser, TOK_COLON_COLON)) {
-            Token *variant = parser_expect_ident(parser, "enum variant");
-            Expr *expr = new_expr(EXPR_ENUM_LIT, token->loc);
-            expr->as.enum_lit.enum_name = name;
-            expr->as.enum_lit.variant = token_name(variant);
-            if (parser_check(parser, TOK_LPAREN)) {
-                Expr **args = NULL;
-                int count = 0;
-                parse_call_args(parser, &args, &count);
-                expr->as.enum_lit.args = args;
-                expr->as.enum_lit.count = count;
+            Type **type_args = NULL;
+            int type_arg_count = 0;
+            if (parser_check(parser, TOK_LT)) {
+                parse_type_arg_list(parser, &type_args, &type_arg_count);
+                if (allow_struct_lit && parser_check(parser, TOK_LBRACE)) {
+                    return parse_struct_lit_body(parser, token->loc, name,
+                                                 type_args, type_arg_count);
+                }
+                if (parser_check(parser, TOK_LPAREN)) {
+                    return parse_call_body(parser, token->loc, name,
+                                           type_args, type_arg_count);
+                }
+                parser_expect(parser, TOK_COLON_COLON, "'::'");
             }
-            return expr;
+            return parse_enum_lit_body(parser, token->loc, name,
+                                       type_args, type_arg_count);
         }
 
         if (parser_check(parser, TOK_LPAREN)) {
-            Expr *expr = new_expr(EXPR_CALL, token->loc);
-            expr->as.call.name = name;
-            Expr **args = NULL;
-            int count = 0;
-            parse_call_args(parser, &args, &count);
-            expr->as.call.args = args;
-            expr->as.call.count = count;
-            return expr;
+            return parse_call_body(parser, token->loc, name, NULL, 0);
         }
 
         if (allow_struct_lit && parser_check(parser, TOK_LBRACE)) {
-            parser_advance(parser);
-            Expr *expr = new_expr(EXPR_STRUCT_LIT, token->loc);
-            expr->as.struct_lit.type_name = name;
-            FieldInit *fields = NULL;
-            int count = 0;
-            if (!parser_check(parser, TOK_RBRACE)) {
-                while (true) {
-                    Token *field = parser_expect_ident(parser, "field name");
-                    parser_expect(parser, TOK_COLON, "':'");
-                    Expr *value = parse_expr(parser, 1, true);
-                    FieldInit init;
-                    init.name = token_name(field);
-                    init.value = value;
-                    init.loc = field->loc;
-                    push_field_init(&fields, &count, init);
-                    if (!parser_match(parser, TOK_COMMA)) break;
-                    if (parser_check(parser, TOK_RBRACE)) break;
-                }
-            }
-            parser_expect(parser, TOK_RBRACE, "'}'");
-            expr->as.struct_lit.fields = fields;
-            expr->as.struct_lit.count = count;
-            return expr;
+            return parse_struct_lit_body(parser, token->loc, name, NULL, 0);
         }
 
         Expr *expr = new_expr(EXPR_VAR, token->loc);
@@ -551,11 +648,12 @@ static Stmt *parse_block(Parser *parser) {
 static StructDecl parse_struct(Parser *parser) {
     Token *keyword = parser_expect(parser, TOK_KW_STRUCT, "'struct'");
     Token *name = parser_expect_ident(parser, "struct name");
-    parser_expect(parser, TOK_LBRACE, "'{'");
     StructDecl decl;
     memset(&decl, 0, sizeof(decl));
     decl.name = token_name(name);
     decl.loc = keyword->loc;
+    parse_type_param_list(parser, &decl.type_params, &decl.type_param_count);
+    parser_expect(parser, TOK_LBRACE, "'{'");
     while (!parser_check(parser, TOK_RBRACE)) {
         Token *field = parser_expect_ident(parser, "field name");
         parser_expect(parser, TOK_COLON, "':'");
@@ -576,11 +674,12 @@ static StructDecl parse_struct(Parser *parser) {
 static EnumDecl parse_enum(Parser *parser) {
     Token *keyword = parser_expect(parser, TOK_KW_ENUM, "'enum'");
     Token *name = parser_expect_ident(parser, "enum name");
-    parser_expect(parser, TOK_LBRACE, "'{'");
     EnumDecl decl;
     memset(&decl, 0, sizeof(decl));
     decl.name = token_name(name);
     decl.loc = keyword->loc;
+    parse_type_param_list(parser, &decl.type_params, &decl.type_param_count);
+    parser_expect(parser, TOK_LBRACE, "'{'");
     while (!parser_check(parser, TOK_RBRACE)) {
         Token *variant_name = parser_expect_ident(parser, "enum variant");
         EnumVariant variant;
@@ -627,6 +726,7 @@ static FnDecl parse_function(Parser *parser) {
     memset(&decl, 0, sizeof(decl));
     decl.name = token_name(name);
     decl.loc = keyword->loc;
+    parse_type_param_list(parser, &decl.type_params, &decl.type_param_count);
     parser_expect(parser, TOK_LPAREN, "'('");
     if (!parser_check(parser, TOK_RPAREN)) {
         while (true) {
@@ -652,6 +752,39 @@ static FnDecl parse_function(Parser *parser) {
     return decl;
 }
 
+static TraitDecl parse_trait(Parser *parser) {
+    Token *keyword = parser_expect(parser, TOK_KW_TRAIT, "'trait'");
+    Token *name = parser_expect_ident(parser, "trait name");
+    TraitDecl decl;
+    decl.name = token_name(name);
+    decl.loc = keyword->loc;
+    parser_expect(parser, TOK_LBRACE, "'{'");
+    if (!parser_check(parser, TOK_RBRACE)) {
+        fail_at(parser_peek(parser)->loc, "trait methods are not implemented in v0.1");
+    }
+    parser_expect(parser, TOK_RBRACE, "'}'");
+    parser_match(parser, TOK_SEMI);
+    return decl;
+}
+
+static ImplDecl parse_impl(Parser *parser) {
+    Token *keyword = parser_expect(parser, TOK_KW_IMPL, "'impl'");
+    Token *trait_name = parser_expect_ident(parser, "trait name");
+    parser_expect(parser, TOK_KW_FOR, "'for'");
+    Type *target = parse_type(parser);
+    ImplDecl decl;
+    decl.trait_name = token_name(trait_name);
+    decl.target = target;
+    decl.loc = keyword->loc;
+    parser_expect(parser, TOK_LBRACE, "'{'");
+    if (!parser_check(parser, TOK_RBRACE)) {
+        fail_at(parser_peek(parser)->loc, "impl methods are not implemented in v0.1");
+    }
+    parser_expect(parser, TOK_RBRACE, "'}'");
+    parser_match(parser, TOK_SEMI);
+    return decl;
+}
+
 static Program *parse_tokens(Parser *parser) {
     Program *program = xcalloc(1, sizeof(Program));
     while (!parser_check(parser, TOK_EOF)) {
@@ -671,11 +804,21 @@ static Program *parse_tokens(Parser *parser) {
             push_function(program, decl);
             continue;
         }
+        if (parser_check(parser, TOK_KW_TRAIT)) {
+            TraitDecl decl = parse_trait(parser);
+            push_trait(program, decl);
+            continue;
+        }
+        if (parser_check(parser, TOK_KW_IMPL)) {
+            ImplDecl decl = parse_impl(parser);
+            push_impl(program, decl);
+            continue;
+        }
         Token *token = parser_peek(parser);
-        if (token->kind == TOK_KW_MATCH || token->kind == TOK_KW_IMPL ||
-            token->kind == TOK_KW_TRAIT || token->kind == TOK_KW_MOD ||
+        if (token->kind == TOK_KW_MATCH ||
+            token->kind == TOK_KW_MOD ||
             token->kind == TOK_KW_USE || token->kind == TOK_KW_UNSAFE ||
-            token->kind == TOK_KW_EXTERN) {
+            token->kind == TOK_KW_EXTERN || token->kind == TOK_KW_FOR) {
             fail_at(token->loc, "%s is reserved but not implemented in v0.1",
                     token_kind_name(token->kind));
         }

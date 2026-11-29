@@ -39,7 +39,7 @@ generation with an operating-system-capable core.
 - Booleans: `true`, `false`.
 - Keywords: `fn`, `let`, `mut`, `struct`, `enum`, `match`, `if`, `else`,
   `while`, `return`, `true`, `false`, `unsafe`, `extern`, `as`, `impl`,
-  `trait`, `mod`, `use`, `pub`.
+  `trait`, `for`, `mod`, `use`, `pub`.
 
 ## Types
 
@@ -55,10 +55,11 @@ Composite and low-level:
 
 ```text
 Name                 named struct or enum
-&Type                shared reference (reserved)
-&mut Type            mutable reference (reserved)
-*Type                raw pointer
-[Type; N]            fixed array
+Name<Type, ...>      generic instantiation
+&T                   shared reference (reserved)
+&mut T               mutable reference (reserved)
+*T                   raw pointer
+[T; N]               fixed array
 (Type, Type, ...)    tuple (planned)
 ```
 
@@ -118,6 +119,62 @@ match shape {
 Every enum variant must be covered unless a `_` arm is present. Literal
 patterns and nested patterns are not implemented yet.
 
+## Generics
+
+Generic declarations are checked once against their type parameters:
+
+```flint
+struct Box<T> {
+    value: T,
+}
+
+enum Option<T> {
+    None,
+    Some(T),
+}
+
+fn identity<T>(x: T) -> T {
+    return x;
+}
+```
+
+Instantiations use explicit type arguments. Types use angle brackets. Value
+expressions use turbofish so the parser never confuses `<` with comparison:
+
+```flint
+let b: Box<i64> = Box::<i64> { value: 7 };
+let x: Option<i64> = Option::<i64>::Some(7);
+identity::<i64>(7);
+```
+
+Generic function bodies are checked generically. An operation that requires
+a concrete integer or bool (`+`, `<`, `!`) is rejected when the operand is
+still a type parameter. Values of type `T` are treated as non-copy.
+
+## Traits
+
+Traits are marker traits in v0.1. They introduce static bounds but do not
+yet declare or dispatch methods:
+
+```flint
+trait Numeric {
+}
+
+impl Numeric for i64 {
+}
+
+fn identity<T: Numeric>(x: T) -> T {
+    return x;
+}
+```
+
+At a generic call site the checker requires an `impl` for every concrete
+type argument. A bound on a type parameter that is itself unresolved cannot
+be proven yet and is rejected. Trait bounds are accepted on generic
+functions only; bounds on generic structs and enums are rejected in v0.1.
+Trait and impl bodies must be empty; method syntax is reserved for the next
+pass.
+
 ## Type rules
 
 - Arithmetic and ordering require integer operands of the same type.
@@ -126,6 +183,9 @@ patterns and nested patterns are not implemented yet.
 - Function calls check arity and argument types.
 - Struct literals must initialize every field exactly once.
 - Enum variants must receive the declared payload arity and types.
+- Generic declarations must use every type argument at instantiation sites.
+- Generic calls require explicit type arguments via `::<...>`.
+- Trait bounds require a matching `impl` at concrete call sites.
 - A non-void function must return a value on every reachable path.
 
 ## Diagnostics
@@ -144,12 +204,15 @@ Implemented by the current front end:
 - Lexer, parser, AST, line/column diagnostics.
 - `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
   `match` over enums with variant and wildcard patterns.
+- Generic functions, structs, and enums with explicit type arguments.
+- Marker traits, `impl` declarations, and generic trait bounds.
 - Calls, field access, indexing, struct and enum construction.
 - Basic type checking, duplicate/undefined-name checks, enum match
   exhaustiveness, and use-after-move for non-copy values.
 - Move checking marks owned struct/enum values as moved when they are
   assigned, passed by value, or returned. Copy types stay usable.
 - Full borrow checking is deferred to the next pass.
+- Trait method bodies, method syntax, and dynamic dispatch are deferred.
 
-Planned next: generics, static traits, `impl`, references, and a small C
-backend.
+Planned next: trait methods and method calls, references and borrow
+checking, then a small C backend.

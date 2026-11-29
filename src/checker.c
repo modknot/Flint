@@ -16,8 +16,19 @@ typedef struct Scope {
 } Scope;
 
 typedef struct {
+    const char *name;
+    Type *type;
+} GenericBinding;
+
+typedef struct {
+    GenericBinding *items;
+    int count;
+} GenericEnv;
+
+typedef struct {
     Program *program;
     Scope *scope;
+    GenericEnv *generics;
     FnDecl *current_fn;
 } Checker;
 
@@ -46,6 +57,26 @@ static FnDecl *find_function(Program *program, const char *name) {
         }
     }
     return NULL;
+}
+
+static TraitDecl *find_trait(Program *program, const char *name) {
+    for (int i = 0; i < program->trait_count; i++) {
+        if (strcmp(program->traits[i].name, name) == 0) {
+            return &program->traits[i];
+        }
+    }
+    return NULL;
+}
+
+static bool type_implements(Program *program, Type *type, const char *trait_name) {
+    for (int i = 0; i < program->impl_count; i++) {
+        ImplDecl *impl = &program->impls[i];
+        if (strcmp(impl->trait_name, trait_name) == 0 &&
+            type_equal(impl->target, type)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static Field *find_field(StructDecl *decl, const char *name) {
@@ -83,6 +114,68 @@ static Var *lookup_current_var(Scope *scope, const char *name) {
     return NULL;
 }
 
+static Type *generic_lookup(GenericEnv *env, const char *name) {
+    if (!env) return NULL;
+    for (int i = 0; i < env->count; i++) {
+        if (strcmp(env->items[i].name, name) == 0) return env->items[i].type;
+    }
+    return NULL;
+}
+
+static void validate_type_params(Checker *checker, TypeParam *params, int count,
+                                 bool allow_bounds) {
+    for (int i = 0; i < count; i++) {
+        if (!params[i].trait_name) continue;
+        if (!allow_bounds) {
+            fail_at(params[i].loc,
+                    "trait bounds on struct and enum type parameters are not implemented in v0.1");
+        }
+        if (!find_trait(checker->program, params[i].trait_name)) {
+            fail_at(params[i].loc, "unknown trait '%s'", params[i].trait_name);
+        }
+    }
+}
+
+static GenericEnv make_param_env(TypeParam *params, int count) {
+    GenericEnv env;
+    memset(&env, 0, sizeof(env));
+    if (count == 0) return env;
+    env.items = xcalloc((size_t)count, sizeof(GenericBinding));
+    env.count = count;
+    for (int i = 0; i < count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(params[i].name, params[j].name) == 0) {
+                fail_at(params[i].loc, "duplicate type parameter '%s'", params[i].name);
+            }
+        }
+        env.items[i].name = params[i].name;
+        env.items[i].type = ty_param(params[i].name);
+    }
+    return env;
+}
+
+static GenericEnv bind_type_args(TypeParam *params, int param_count,
+                                 Type **args, int arg_count, Loc loc,
+                                 const char *what) {
+    GenericEnv env;
+    memset(&env, 0, sizeof(env));
+    if (param_count != arg_count) {
+        if (param_count == 0) {
+            fail_at(loc, "%s is not generic", what);
+        }
+        fail_at(loc, "%s expects %d type argument%s, got %d",
+                what, param_count, param_count == 1 ? "" : "s", arg_count);
+    }
+    if (param_count == 0) return env;
+    env.items = xcalloc((size_t)param_count, sizeof(GenericBinding));
+    env.count = param_count;
+    for (int i = 0; i < param_count; i++) {
+        env.items[i].name = params[i].name;
+        env.items[i].type = args[i];
+    }
+    return env;
+}
+
 static void declare_var(Scope *scope, const char *name, Type *type, int is_mut, Loc loc) {
     if (lookup_current_var(scope, name)) {
         fail_at(loc, "duplicate variable '%s'", name);
@@ -102,16 +195,41 @@ static Type *resolve_type(Checker *checker, Type *type, Loc loc) {
         case TY_VOID:
         case TY_ERROR:
             return type;
-        case TY_NAMED:
-            if (!find_struct(checker->program, type->name) &&
-                !find_enum(checker->program, type->name)) {
+        case TY_PARAM:
+            return type;
+        case TY_NAMED: {
+            Type *bound = generic_lookup(checker->generics, type->name);
+            if (bound) {
+                if (type->arg_count != 0) {
+                    fail_at(loc, "type parameter '%s' cannot take type arguments",
+                            type->name);
+                }
+                return bound;
+            }
+            StructDecl *structure = find_struct(checker->program, type->name);
+            EnumDecl *enumeration = find_enum(checker->program, type->name);
+            if (!structure && !enumeration) {
                 fail_at(loc, "unknown type '%s'", type->name);
             }
+            int expected = structure ? structure->type_param_count
+                                     : enumeration->type_param_count;
+            if (expected != type->arg_count) {
+                if (expected == 0) {
+                    fail_at(loc, "type '%s' is not generic", type->name);
+                }
+                fail_at(loc, "generic type '%s' expects %d type argument%s, got %d",
+                        type->name, expected, expected == 1 ? "" : "s",
+                        type->arg_count);
+            }
+            for (int i = 0; i < type->arg_count; i++) {
+                type->args[i] = resolve_type(checker, type->args[i], loc);
+            }
             return type;
+        }
         case TY_REFERENCE:
         case TY_POINTER:
         case TY_ARRAY:
-            resolve_type(checker, type->element, loc);
+            type->element = resolve_type(checker, type->element, loc);
             return type;
     }
     return type;
@@ -134,10 +252,44 @@ static bool is_copy_type(Type *type) {
         case TY_ERROR:
             return true;
         case TY_NAMED:
+        case TY_PARAM:
         case TY_ARRAY:
             return false;
     }
     return false;
+}
+
+static Type *substitute_type(Type *type, GenericEnv *env) {
+    if (!type) return type;
+    switch (type->kind) {
+        case TY_PARAM: {
+            Type *bound = generic_lookup(env, type->name);
+            return bound ? bound : type;
+        }
+        case TY_NAMED: {
+            if (type->arg_count == 0) {
+                Type *bound = generic_lookup(env, type->name);
+                if (bound) return bound;
+                return type;
+            }
+            Type **args = xcalloc((size_t)type->arg_count, sizeof(Type *));
+            for (int i = 0; i < type->arg_count; i++) {
+                args[i] = substitute_type(type->args[i], env);
+            }
+            return ty_named_args(type->name, args, type->arg_count);
+        }
+        case TY_REFERENCE:
+            return ty_reference(substitute_type(type->element, env), type->is_mut);
+        case TY_POINTER:
+            return ty_pointer(substitute_type(type->element, env), type->is_mut);
+        case TY_ARRAY:
+            return ty_array(substitute_type(type->element, env), type->length);
+        case TY_PRIMITIVE:
+        case TY_VOID:
+        case TY_ERROR:
+            return type;
+    }
+    return type;
 }
 
 static void mark_moved(Checker *checker, Expr *expr, Type *type) {
@@ -185,6 +337,10 @@ static Type *check_match(Checker *checker, Expr *expr) {
     if (!decl) {
         fail_at(expr->as.match_expr.scrutinee->loc, "match scrutinee must be an enum");
     }
+    GenericEnv enum_env = bind_type_args(decl->type_params, decl->type_param_count,
+                                         scrutinee->args, scrutinee->arg_count,
+                                         expr->as.match_expr.scrutinee->loc,
+                                         "generic enum");
     if (expr->as.match_expr.count == 0) {
         fail_at(expr->loc, "match expression must have at least one arm");
     }
@@ -222,7 +378,9 @@ static Type *check_match(Checker *checker, Expr *expr) {
             for (int b = 0; b < pattern->as.enum_pattern.binding_count; b++) {
                 const char *name = pattern->as.enum_pattern.bindings[b];
                 if (strcmp(name, "_") == 0) continue;
-                declare_var(checker->scope, name, variant->payload[b].type, 0, pattern->loc);
+                Type *payload_type = substitute_type(variant->payload[b].type,
+                                                     &enum_env);
+                declare_var(checker->scope, name, payload_type, 0, pattern->loc);
             }
             int variant_index = (int)(variant - decl->variants);
             covered[variant_index] = true;
@@ -327,15 +485,53 @@ static Type *check_call(Checker *checker, Expr *expr) {
         fail_at(expr->loc, "function '%s' expects %d arguments, got %d",
                 fn->name, fn->param_count, expr->as.call.count);
     }
+
+    GenericEnv fn_env;
+    memset(&fn_env, 0, sizeof(fn_env));
+    Type **type_args = NULL;
+    if (fn->type_param_count > 0) {
+        if (expr->as.call.type_arg_count == 0) {
+            fail_at(expr->loc,
+                    "generic function '%s' requires %d type argument%s; use '%s::<...>(...)'",
+                    fn->name, fn->type_param_count,
+                    fn->type_param_count == 1 ? "" : "s", fn->name);
+        }
+        type_args = xcalloc((size_t)expr->as.call.type_arg_count,
+                            sizeof(Type *));
+        for (int i = 0; i < expr->as.call.type_arg_count; i++) {
+            type_args[i] = resolve_type(checker, expr->as.call.type_args[i],
+                                        expr->loc);
+        }
+        fn_env = bind_type_args(fn->type_params, fn->type_param_count,
+                                type_args, expr->as.call.type_arg_count,
+                                expr->loc, "generic function");
+        for (int i = 0; i < fn->type_param_count; i++) {
+            const char *bound = fn->type_params[i].trait_name;
+            if (!bound) continue;
+            if (type_args[i]->kind == TY_PARAM) {
+                fail_at(expr->loc,
+                        "cannot prove trait bound '%s' for type parameter '%s' in v0.1",
+                        bound, type_label(type_args[i]));
+            }
+            if (!type_implements(checker->program, type_args[i], bound)) {
+                fail_at(expr->loc, "type '%s' does not implement trait '%s'",
+                        type_label(type_args[i]), bound);
+            }
+        }
+    } else if (expr->as.call.type_arg_count > 0) {
+        fail_at(expr->loc, "function '%s' is not generic", fn->name);
+    }
+
     for (int i = 0; i < expr->as.call.count; i++) {
         Type *arg = check_expr(checker, expr->as.call.args[i]);
-        if (!is_assignable(arg, fn->params[i].type)) {
+        Type *expected = substitute_type(fn->params[i].type, &fn_env);
+        if (!is_assignable(arg, expected)) {
             fail_at(expr->as.call.args[i]->loc, "argument %d of '%s' has type mismatch",
                     i + 1, fn->name);
         }
         mark_moved(checker, expr->as.call.args[i], arg);
     }
-    return fn->return_type;
+    return substitute_type(fn->return_type, &fn_env);
 }
 
 static Type *check_field(Checker *checker, Expr *expr) {
@@ -352,7 +548,10 @@ static Type *check_field(Checker *checker, Expr *expr) {
         fail_at(expr->loc, "unknown field '%s' on struct '%s'",
                 expr->as.field.field, decl->name);
     }
-    return field->type;
+    GenericEnv struct_env = bind_type_args(decl->type_params, decl->type_param_count,
+                                           base->args, base->arg_count, expr->loc,
+                                           "generic struct");
+    return substitute_type(field->type, &struct_env);
 }
 
 static Type *check_index(Checker *checker, Expr *expr) {
@@ -372,6 +571,27 @@ static Type *check_struct_lit(Checker *checker, Expr *expr) {
     if (!decl) {
         fail_at(expr->loc, "unknown type '%s'", expr->as.struct_lit.type_name);
     }
+    if (decl->type_param_count == 0 && expr->as.struct_lit.type_arg_count > 0) {
+        fail_at(expr->loc, "struct '%s' is not generic", decl->name);
+    }
+    if (decl->type_param_count != expr->as.struct_lit.type_arg_count) {
+        fail_at(expr->loc, "generic struct '%s' expects %d type argument%s, got %d",
+                decl->name, decl->type_param_count,
+                decl->type_param_count == 1 ? "" : "s",
+                expr->as.struct_lit.type_arg_count);
+    }
+    Type **type_args = NULL;
+    if (expr->as.struct_lit.type_arg_count > 0) {
+        type_args = xcalloc((size_t)expr->as.struct_lit.type_arg_count, sizeof(Type *));
+        for (int i = 0; i < expr->as.struct_lit.type_arg_count; i++) {
+            type_args[i] = resolve_type(checker, expr->as.struct_lit.type_args[i],
+                                        expr->loc);
+        }
+    }
+    GenericEnv struct_env = bind_type_args(decl->type_params, decl->type_param_count,
+                                           type_args, expr->as.struct_lit.type_arg_count,
+                                           expr->loc, "generic struct");
+
     bool *seen = xcalloc((size_t)decl->field_count, sizeof(bool));
     for (int i = 0; i < expr->as.struct_lit.count; i++) {
         FieldInit *init = &expr->as.struct_lit.fields[i];
@@ -384,8 +604,9 @@ static Type *check_struct_lit(Checker *checker, Expr *expr) {
             fail_at(init->loc, "duplicate field '%s' in struct literal", init->name);
         }
         seen[field_index] = true;
+        Type *field_type = substitute_type(field->type, &struct_env);
         Type *value = check_expr(checker, init->value);
-        if (!is_assignable(value, field->type)) {
+        if (!is_assignable(value, field_type)) {
             fail_at(init->value->loc, "field '%s' has type mismatch", init->name);
         }
         mark_moved(checker, init->value, value);
@@ -395,7 +616,7 @@ static Type *check_struct_lit(Checker *checker, Expr *expr) {
             fail_at(expr->loc, "missing field '%s' in struct literal", decl->fields[i].name);
         }
     }
-    return ty_named(decl->name);
+    return ty_named_args(decl->name, type_args, expr->as.struct_lit.type_arg_count);
 }
 
 static Type *check_enum_lit(Checker *checker, Expr *expr) {
@@ -403,6 +624,26 @@ static Type *check_enum_lit(Checker *checker, Expr *expr) {
     if (!decl) {
         fail_at(expr->loc, "unknown type '%s'", expr->as.enum_lit.enum_name);
     }
+    if (decl->type_param_count == 0 && expr->as.enum_lit.type_arg_count > 0) {
+        fail_at(expr->loc, "enum '%s' is not generic", decl->name);
+    }
+    if (decl->type_param_count != expr->as.enum_lit.type_arg_count) {
+        fail_at(expr->loc, "generic enum '%s' expects %d type argument%s, got %d",
+                decl->name, decl->type_param_count,
+                decl->type_param_count == 1 ? "" : "s",
+                expr->as.enum_lit.type_arg_count);
+    }
+    Type **type_args = NULL;
+    if (expr->as.enum_lit.type_arg_count > 0) {
+        type_args = xcalloc((size_t)expr->as.enum_lit.type_arg_count, sizeof(Type *));
+        for (int i = 0; i < expr->as.enum_lit.type_arg_count; i++) {
+            type_args[i] = resolve_type(checker, expr->as.enum_lit.type_args[i],
+                                        expr->loc);
+        }
+    }
+    GenericEnv enum_env = bind_type_args(decl->type_params, decl->type_param_count,
+                                         type_args, expr->as.enum_lit.type_arg_count,
+                                         expr->loc, "generic enum");
     EnumVariant *variant = find_variant(decl, expr->as.enum_lit.variant);
     if (!variant) {
         fail_at(expr->loc, "unknown variant '%s' of enum '%s'",
@@ -413,14 +654,15 @@ static Type *check_enum_lit(Checker *checker, Expr *expr) {
                 variant->name, variant->payload_count, expr->as.enum_lit.count);
     }
     for (int i = 0; i < expr->as.enum_lit.count; i++) {
+        Type *expected = substitute_type(variant->payload[i].type, &enum_env);
         Type *arg = check_expr(checker, expr->as.enum_lit.args[i]);
-        if (!is_assignable(arg, variant->payload[i].type)) {
+        if (!is_assignable(arg, expected)) {
             fail_at(expr->as.enum_lit.args[i]->loc,
                     "payload %d of variant '%s' has type mismatch", i + 1, variant->name);
         }
         mark_moved(checker, expr->as.enum_lit.args[i], arg);
     }
-    return ty_named(decl->name);
+    return ty_named_args(decl->name, type_args, expr->as.enum_lit.type_arg_count);
 }
 
 static Type *check_expr(Checker *checker, Expr *expr) {
@@ -580,6 +822,8 @@ static void check_block(Checker *checker, Stmt *block) {
 
 static void check_function(Checker *checker, FnDecl *fn) {
     checker->current_fn = fn;
+    GenericEnv env = make_param_env(fn->type_params, fn->type_param_count);
+    checker->generics = &env;
     Scope scope;
     memset(&scope, 0, sizeof(scope));
     scope.parent = checker->scope;
@@ -591,16 +835,20 @@ static void check_function(Checker *checker, FnDecl *fn) {
                 fail_at(fn->params[i].loc, "duplicate parameter '%s'", fn->params[i].name);
             }
         }
-        declare_var(checker->scope, fn->params[i].name, fn->params[i].type, 1,
+        Type *param_type = resolve_type(checker, fn->params[i].type,
+                                        fn->params[i].loc);
+        declare_var(checker->scope, fn->params[i].name, param_type, 1,
                     fn->params[i].loc);
     }
 
     check_block(checker, fn->body);
-    if (fn->return_type->kind != TY_VOID && !block_guarantees_return(fn->body)) {
+    Type *return_type = resolve_type(checker, fn->return_type, fn->loc);
+    if (return_type->kind != TY_VOID && !block_guarantees_return(fn->body)) {
         fail_at(fn->loc, "function '%s' must return a value on every path", fn->name);
     }
 
     checker->scope = scope.parent;
+    checker->generics = NULL;
     checker->current_fn = NULL;
 }
 
@@ -634,18 +882,26 @@ static void check_declarations(Checker *checker) {
 
     for (int i = 0; i < program->struct_count; i++) {
         StructDecl *decl = &program->structs[i];
+        validate_type_params(checker, decl->type_params, decl->type_param_count, false);
+        GenericEnv env = make_param_env(decl->type_params, decl->type_param_count);
+        checker->generics = &env;
         for (int j = 0; j < decl->field_count; j++) {
             for (int k = 0; k < j; k++) {
                 if (strcmp(decl->fields[j].name, decl->fields[k].name) == 0) {
                     fail_at(decl->fields[j].loc, "duplicate field '%s'", decl->fields[j].name);
                 }
             }
-            resolve_type(checker, decl->fields[j].type, decl->fields[j].loc);
+            decl->fields[j].type = resolve_type(checker, decl->fields[j].type,
+                                                decl->fields[j].loc);
         }
+        checker->generics = NULL;
     }
 
     for (int i = 0; i < program->enum_count; i++) {
         EnumDecl *decl = &program->enums[i];
+        validate_type_params(checker, decl->type_params, decl->type_param_count, false);
+        GenericEnv env = make_param_env(decl->type_params, decl->type_param_count);
+        checker->generics = &env;
         for (int j = 0; j < decl->variant_count; j++) {
             for (int k = 0; k < j; k++) {
                 if (strcmp(decl->variants[j].name, decl->variants[k].name) == 0) {
@@ -654,18 +910,52 @@ static void check_declarations(Checker *checker) {
                 }
             }
             for (int p = 0; p < decl->variants[j].payload_count; p++) {
-                resolve_type(checker, decl->variants[j].payload[p].type,
-                             decl->variants[j].payload[p].loc);
+                decl->variants[j].payload[p].type =
+                    resolve_type(checker, decl->variants[j].payload[p].type,
+                                 decl->variants[j].payload[p].loc);
             }
         }
+        checker->generics = NULL;
     }
 
     for (int i = 0; i < program->function_count; i++) {
         FnDecl *fn = &program->functions[i];
+        validate_type_params(checker, fn->type_params, fn->type_param_count, true);
+        GenericEnv env = make_param_env(fn->type_params, fn->type_param_count);
+        checker->generics = &env;
         for (int p = 0; p < fn->param_count; p++) {
-            resolve_type(checker, fn->params[p].type, fn->params[p].loc);
+            fn->params[p].type = resolve_type(checker, fn->params[p].type,
+                                              fn->params[p].loc);
         }
-        resolve_type(checker, fn->return_type, fn->loc);
+        fn->return_type = resolve_type(checker, fn->return_type, fn->loc);
+        checker->generics = NULL;
+    }
+
+    for (int i = 0; i < program->trait_count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(program->traits[i].name, program->traits[j].name) == 0) {
+                fail_at(program->traits[i].loc, "duplicate trait '%s'",
+                        program->traits[i].name);
+            }
+        }
+    }
+
+    for (int i = 0; i < program->impl_count; i++) {
+        ImplDecl *impl = &program->impls[i];
+        if (!find_trait(program, impl->trait_name)) {
+            fail_at(impl->loc, "unknown trait '%s'", impl->trait_name);
+        }
+        impl->target = resolve_type(checker, impl->target, impl->loc);
+        if (impl->target->kind == TY_PARAM) {
+            fail_at(impl->loc, "impl target cannot be a bare type parameter");
+        }
+        for (int j = 0; j < i; j++) {
+            if (strcmp(program->impls[j].trait_name, impl->trait_name) == 0 &&
+                type_equal(program->impls[j].target, impl->target)) {
+                fail_at(impl->loc, "duplicate impl of trait '%s' for '%s'",
+                        impl->trait_name, type_label(impl->target));
+            }
+        }
     }
 }
 

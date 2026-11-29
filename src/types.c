@@ -20,6 +20,20 @@ Type *ty_named(const char *name) {
     return type;
 }
 
+Type *ty_named_args(const char *name, Type **args, int arg_count) {
+    Type *type = ty_new(TY_NAMED);
+    type->name = name;
+    type->args = args;
+    type->arg_count = arg_count;
+    return type;
+}
+
+Type *ty_param(const char *name) {
+    Type *type = ty_new(TY_PARAM);
+    type->name = name;
+    return type;
+}
+
 Type *ty_reference(Type *element, int is_mut) {
     Type *type = ty_new(TY_REFERENCE);
     type->element = element;
@@ -79,8 +93,15 @@ bool type_equal(Type *a, Type *b) {
     if (a->kind != b->kind) return false;
     switch (a->kind) {
         case TY_PRIMITIVE:
-        case TY_NAMED:
+        case TY_PARAM:
             return strcmp(a->name, b->name) == 0;
+        case TY_NAMED:
+            if (strcmp(a->name, b->name) != 0) return false;
+            if (a->arg_count != b->arg_count) return false;
+            for (int i = 0; i < a->arg_count; i++) {
+                if (!type_equal(a->args[i], b->args[i])) return false;
+            }
+            return true;
         case TY_REFERENCE:
         case TY_POINTER:
             return a->is_mut == b->is_mut && type_equal(a->element, b->element);
@@ -93,22 +114,79 @@ bool type_equal(Type *a, Type *b) {
     return false;
 }
 
-const char *type_label(Type *type) {
-    if (!type) return "<null>";
+typedef struct {
+    char *data;
+    size_t length;
+    size_t capacity;
+} LabelBuffer;
+
+static void label_reserve(LabelBuffer *buffer, size_t extra) {
+    if (buffer->length + extra + 1 <= buffer->capacity) return;
+    size_t needed = buffer->length + extra + 1;
+    size_t capacity = buffer->capacity ? buffer->capacity : 32;
+    while (capacity < needed) capacity *= 2;
+    buffer->data = xrealloc(buffer->data, capacity);
+    buffer->capacity = capacity;
+}
+
+static void label_append(LabelBuffer *buffer, const char *text) {
+    size_t length = strlen(text);
+    label_reserve(buffer, length);
+    memcpy(buffer->data + buffer->length, text, length);
+    buffer->length += length;
+    buffer->data[buffer->length] = '\0';
+}
+
+static void label_type(LabelBuffer *buffer, Type *type) {
+    if (!type) {
+        label_append(buffer, "<null>");
+        return;
+    }
     switch (type->kind) {
         case TY_PRIMITIVE:
+        case TY_PARAM:
+            label_append(buffer, type->name);
+            break;
         case TY_NAMED:
-            return type->name;
+            label_append(buffer, type->name);
+            if (type->arg_count > 0) {
+                label_append(buffer, "<");
+                for (int i = 0; i < type->arg_count; i++) {
+                    if (i > 0) label_append(buffer, ", ");
+                    label_type(buffer, type->args[i]);
+                }
+                label_append(buffer, ">");
+            }
+            break;
         case TY_REFERENCE:
-            return type->is_mut ? "&mut T" : "&T";
+            label_append(buffer, "&");
+            if (type->is_mut) label_append(buffer, "mut ");
+            label_type(buffer, type->element);
+            break;
         case TY_POINTER:
-            return type->is_mut ? "*mut T" : "*T";
+            label_append(buffer, "*");
+            if (type->is_mut) label_append(buffer, "mut ");
+            label_type(buffer, type->element);
+            break;
         case TY_ARRAY:
-            return "[T; N]";
+            label_append(buffer, "[");
+            label_type(buffer, type->element);
+            label_append(buffer, "; N]");
+            break;
         case TY_VOID:
-            return "void";
+            label_append(buffer, "void");
+            break;
         case TY_ERROR:
-            return "<error>";
+            label_append(buffer, "<error>");
+            break;
     }
-    return "<type>";
+}
+
+const char *type_label(Type *type) {
+    if (!type) return "<null>";
+    LabelBuffer buffer;
+    memset(&buffer, 0, sizeof(buffer));
+    label_type(&buffer, type);
+    if (!buffer.data) return "";
+    return buffer.data;
 }

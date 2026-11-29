@@ -1,0 +1,6 @@
+trait Numeric {
+}
+
+struct Box<T: Numeric> {
+    value: T,
+}

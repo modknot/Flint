@@ -1,0 +1,3 @@
+fn identity<T: Missing>(x: T) -> T {
+    return x;
+}

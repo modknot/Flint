@@ -1,0 +1,9 @@
+enum Option<T> {
+    None,
+    Some(T),
+}
+
+fn main() -> i64 {
+    let x: Option<i64> = Option::Some(1);
+    return 0;
+}

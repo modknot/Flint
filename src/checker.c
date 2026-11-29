@@ -6,6 +6,7 @@ typedef struct Var {
     const char *name;
     Type *type;
     int is_mut;
+    int moved;
     struct Var *next;
 } Var;
 
@@ -121,6 +122,29 @@ static bool is_assignable(Type *from, Type *to) {
     if (from->kind == TY_ERROR || to->kind == TY_ERROR) return true;
     if (type_equal(from, to)) return true;
     return is_integer_type(from) && is_integer_type(to);
+}
+
+static bool is_copy_type(Type *type) {
+    if (!type) return true;
+    switch (type->kind) {
+        case TY_PRIMITIVE:
+        case TY_REFERENCE:
+        case TY_POINTER:
+        case TY_VOID:
+        case TY_ERROR:
+            return true;
+        case TY_NAMED:
+        case TY_ARRAY:
+            return false;
+    }
+    return false;
+}
+
+static void mark_moved(Checker *checker, Expr *expr, Type *type) {
+    if (!expr || is_copy_type(type)) return;
+    if (expr->kind != EXPR_VAR) return;
+    Var *var = lookup_var(checker->scope, expr->as.var_name);
+    if (var) var->moved = 1;
 }
 
 static bool stmt_guarantees_return(Stmt *stmt);
@@ -309,6 +333,7 @@ static Type *check_call(Checker *checker, Expr *expr) {
             fail_at(expr->as.call.args[i]->loc, "argument %d of '%s' has type mismatch",
                     i + 1, fn->name);
         }
+        mark_moved(checker, expr->as.call.args[i], arg);
     }
     return fn->return_type;
 }
@@ -363,6 +388,7 @@ static Type *check_struct_lit(Checker *checker, Expr *expr) {
         if (!is_assignable(value, field->type)) {
             fail_at(init->value->loc, "field '%s' has type mismatch", init->name);
         }
+        mark_moved(checker, init->value, value);
     }
     for (int i = 0; i < decl->field_count; i++) {
         if (!seen[i]) {
@@ -392,6 +418,7 @@ static Type *check_enum_lit(Checker *checker, Expr *expr) {
             fail_at(expr->as.enum_lit.args[i]->loc,
                     "payload %d of variant '%s' has type mismatch", i + 1, variant->name);
         }
+        mark_moved(checker, expr->as.enum_lit.args[i], arg);
     }
     return ty_named(decl->name);
 }
@@ -409,6 +436,9 @@ static Type *check_expr(Checker *checker, Expr *expr) {
             Var *var = lookup_var(checker->scope, expr->as.var_name);
             if (!var) {
                 fail_at(expr->loc, "undefined variable '%s'", expr->as.var_name);
+            }
+            if (var->moved) {
+                fail_at(expr->loc, "use of moved value '%s'", expr->as.var_name);
             }
             type = var->type;
             break;
@@ -454,6 +484,7 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
                         "type mismatch: expected '%s', got '%s'",
                         type_label(type), type_label(init));
             }
+            mark_moved(checker, stmt->as.let.init, init);
             declare_var(checker->scope, stmt->as.let.name, type, stmt->as.let.is_mut,
                         stmt->as.let.loc);
             break;
@@ -467,12 +498,17 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
                 fail_at(stmt->as.assign.loc, "cannot assign to immutable variable '%s'",
                         stmt->as.assign.name);
             }
+            if (var->moved) {
+                fail_at(stmt->as.assign.loc, "cannot assign to moved variable '%s'",
+                        stmt->as.assign.name);
+            }
             Type *value = check_expr(checker, stmt->as.assign.value);
             if (!is_assignable(value, var->type)) {
                 fail_at(stmt->as.assign.value->loc,
                         "assignment type mismatch: expected '%s', got '%s'",
                         type_label(var->type), type_label(value));
             }
+            mark_moved(checker, stmt->as.assign.value, value);
             break;
         }
         case STMT_RETURN: {
@@ -496,6 +532,7 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
                             "return type mismatch: expected '%s', got '%s'",
                             type_label(ret), type_label(value));
                 }
+                mark_moved(checker, stmt->as.ret.value, value);
             }
             break;
         }

@@ -145,9 +145,11 @@ Implemented by the current front end:
 - `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
   `match` over enums with variant and wildcard patterns.
 - Calls, field access, indexing, struct and enum construction.
-- Basic type checking, duplicate/undefined-name checks, and enum match
-  exhaustiveness.
-- Move checking is deferred to the next pass.
+- Basic type checking, duplicate/undefined-name checks, enum match
+  exhaustiveness, and use-after-move for non-copy values.
+- Move checking marks owned struct/enum values as moved when they are
+  assigned, passed by value, or returned. Copy types stay usable.
+- Full borrow checking is deferred to the next pass.
 
 Planned next: generics, static traits, `impl`, references, and a small C
 backend.

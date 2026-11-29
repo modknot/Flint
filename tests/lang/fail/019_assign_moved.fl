@@ -1,0 +1,10 @@
+struct Point {
+    x: i64,
+}
+
+fn main() -> i64 {
+    let mut p: Point = Point { x: 1 };
+    let q: Point = p;
+    p = Point { x: 2 };
+    return q.x;
+}

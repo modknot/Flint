@@ -1,0 +1,13 @@
+struct Point {
+    x: i64,
+}
+
+fn take(p: Point) -> i64 {
+    return p.x;
+}
+
+fn main() -> i64 {
+    let p: Point = Point { x: 1 };
+    take(p);
+    return take(p);
+}

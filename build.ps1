@@ -83,3 +83,4 @@ if ($exitCode -ne 20) {
     throw "smoke test returned $exitCode, expected 20"
 }
 Write-Host "[smoke] exit code 20"
+exit 0

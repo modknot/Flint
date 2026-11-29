@@ -7,7 +7,8 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $build = Join-Path $root 'build'
 $srcDir = Join-Path $root 'src'
-$exe = Join-Path $build 'flintc.exe'
+$exeName = if ($IsWindows) { 'flintc.exe' } else { 'flintc' }
+$exe = Join-Path $build $exeName
 
 function Find-CCompiler {
     param([string]$Explicit)
@@ -24,13 +25,16 @@ function Find-CCompiler {
         }
         return (Resolve-Path -LiteralPath $env:CC).Path
     }
-    foreach ($name in @('gcc', 'clang')) {
+    foreach ($name in @('cc', 'gcc', 'clang')) {
         $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue |
             Select-Object -First 1
         if ($command) { return $command.Source }
     }
-    $roots = @(
-        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'),
+    $roots = @()
+    if ($env:LOCALAPPDATA) {
+        $roots += (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages')
+    }
+    $roots += @(
         'C:\Program Files\WinLibs',
         'C:\msys64\mingw64',
         'C:\mingw64',
@@ -57,4 +61,4 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
 }
 Write-Host "[flintc] front end built: $exe"
 
-& (Join-Path $root 'tests\lang\run.ps1') -Flintc $exe
+& (Join-Path $root 'tests/lang/run.ps1') -Flintc $exe

@@ -1,0 +1,15 @@
+struct Counter {
+    value: i64,
+}
+
+impl Counter {
+    fn read_through(&mut self) -> i64 {
+        let r: &mut i64 = &mut self.value;
+        return *r;
+    }
+}
+
+fn main() -> i64 {
+    let mut c: Counter = Counter { value: 7 };
+    return c.read_through();
+}

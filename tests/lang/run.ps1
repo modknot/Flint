@@ -6,7 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Flintc) {
-    $Flintc = Join-Path $root 'build\flintc.exe'
+    $exeName = if ($IsWindows) { 'flintc.exe' } else { 'flintc' }
+    $Flintc = Join-Path $root "build/$exeName"
 }
 if (-not (Test-Path -LiteralPath $Flintc)) {
     throw "flintc not found: $Flintc"

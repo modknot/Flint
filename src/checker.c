@@ -7,6 +7,7 @@ typedef struct Var {
     Type *type;
     int is_mut;
     int moved;
+    int depth;
     struct Var *next;
 } Var;
 
@@ -14,6 +15,15 @@ typedef struct Scope {
     Var *vars;
     struct Scope *parent;
 } Scope;
+
+typedef struct Borrow {
+    Var *source;
+    Var *owner;
+    int is_mut;
+    int active;
+    Loc loc;
+    struct Borrow *next;
+} Borrow;
 
 typedef struct {
     const char *name;
@@ -29,6 +39,8 @@ typedef struct {
 typedef struct {
     Program *program;
     Scope *scope;
+    Borrow *borrows;
+    int depth;
     GenericEnv *generics;
     FnDecl *current_fn;
 } Checker;
@@ -114,6 +126,82 @@ static Var *lookup_current_var(Scope *scope, const char *name) {
         if (strcmp(var->name, name) == 0) return var;
     }
     return NULL;
+}
+
+static bool type_contains_reference(Type *type) {
+    if (!type) return false;
+    if (type->kind == TY_REFERENCE) return true;
+    if (type->kind == TY_ARRAY) return type_contains_reference(type->element);
+    if (type->kind == TY_NAMED) {
+        for (int i = 0; i < type->arg_count; i++) {
+            if (type_contains_reference(type->args[i])) return true;
+        }
+    }
+    return false;
+}
+
+static void borrow_flags(Checker *checker, Var *source, int *any, int *mutable) {
+    *any = 0;
+    *mutable = 0;
+    for (Borrow *borrow = checker->borrows; borrow; borrow = borrow->next) {
+        if (!borrow->active || borrow->source != source) continue;
+        *any = 1;
+        if (borrow->is_mut) *mutable = 1;
+    }
+}
+
+static void borrow_add(Checker *checker, Var *source, int is_mut, Loc loc) {
+    Borrow *borrow = xcalloc(1, sizeof(Borrow));
+    borrow->source = source;
+    borrow->is_mut = is_mut;
+    borrow->active = 1;
+    borrow->loc = loc;
+    borrow->next = checker->borrows;
+    checker->borrows = borrow;
+}
+
+static Var *root_var(Checker *checker, Expr *expr) {
+    if (!expr) return NULL;
+    if (expr->kind == EXPR_VAR) {
+        return lookup_var(checker->scope, expr->as.var_name);
+    }
+    if (expr->kind == EXPR_FIELD) {
+        return root_var(checker, expr->as.field.base);
+    }
+    if (expr->kind == EXPR_INDEX) {
+        return root_var(checker, expr->as.index.base);
+    }
+    return NULL;
+}
+
+static void adopt_temporary_borrows(Checker *checker, Var *owner) {
+    for (Borrow *borrow = checker->borrows; borrow; borrow = borrow->next) {
+        if (borrow->active && !borrow->owner) {
+            borrow->owner = owner;
+        }
+    }
+}
+
+static void release_scope_borrows(Checker *checker, int depth) {
+    for (Borrow *borrow = checker->borrows; borrow; borrow = borrow->next) {
+        if (borrow->active && borrow->owner && borrow->owner->depth == depth) {
+            borrow->active = 0;
+        }
+    }
+}
+
+static void release_temporary_borrows(Checker *checker) {
+    for (Borrow *borrow = checker->borrows; borrow; borrow = borrow->next) {
+        if (borrow->active && !borrow->owner) {
+            borrow->active = 0;
+        }
+    }
+}
+
+static void release_all_borrows(Checker *checker) {
+    for (Borrow *borrow = checker->borrows; borrow; borrow = borrow->next) {
+        borrow->active = 0;
+    }
 }
 
 static Type *generic_lookup(GenericEnv *env, const char *name) {
@@ -208,7 +296,8 @@ static FnDecl *find_method_in_trait(TraitDecl *trait, const char *name) {
     return NULL;
 }
 
-static void declare_var(Scope *scope, const char *name, Type *type, int is_mut, Loc loc) {
+static Var *declare_var(Checker *checker, Scope *scope, const char *name,
+                        Type *type, int is_mut, Loc loc) {
     if (lookup_current_var(scope, name)) {
         fail_at(loc, "duplicate variable '%s'", name);
     }
@@ -216,8 +305,10 @@ static void declare_var(Scope *scope, const char *name, Type *type, int is_mut, 
     var->name = name;
     var->type = type;
     var->is_mut = is_mut;
+    var->depth = checker->depth;
     var->next = scope->vars;
     scope->vars = var;
+    return var;
 }
 
 static Type *resolve_type(Checker *checker, Type *type, Loc loc) {
@@ -330,7 +421,14 @@ static void mark_moved(Checker *checker, Expr *expr, Type *type) {
     if (!expr || is_copy_type(type)) return;
     if (expr->kind != EXPR_VAR) return;
     Var *var = lookup_var(checker->scope, expr->as.var_name);
-    if (var) var->moved = 1;
+    if (!var) return;
+    int any = 0;
+    int borrowed_mut = 0;
+    borrow_flags(checker, var, &any, &borrowed_mut);
+    if (any) {
+        fail_at(expr->loc, "cannot move '%s' while it is borrowed", var->name);
+    }
+    var->moved = 1;
 }
 
 static bool stmt_guarantees_return(Stmt *stmt);
@@ -391,6 +489,7 @@ static Type *check_match(Checker *checker, Expr *expr) {
         memset(&scope, 0, sizeof(scope));
         scope.parent = checker->scope;
         checker->scope = &scope;
+        checker->depth++;
 
         if (pattern->kind == PAT_WILDCARD) {
             wildcard = true;
@@ -414,7 +513,7 @@ static Type *check_match(Checker *checker, Expr *expr) {
                 if (strcmp(name, "_") == 0) continue;
                 Type *payload_type = substitute_type(variant->payload[b].type,
                                                      &enum_env);
-                declare_var(checker->scope, name, payload_type, 0, pattern->loc);
+                declare_var(checker, checker->scope, name, payload_type, 0, pattern->loc);
             }
             int variant_index = (int)(variant - decl->variants);
             covered[variant_index] = true;
@@ -429,6 +528,8 @@ static Type *check_match(Checker *checker, Expr *expr) {
             fail_at(arm->body->loc, "match arm type mismatch");
         }
         checker->scope = scope.parent;
+        release_scope_borrows(checker, checker->depth);
+        checker->depth--;
     }
 
     if (!wildcard) {
@@ -484,6 +585,8 @@ static Type *check_binary(Checker *checker, Expr *expr) {
     return ty_error();
 }
 
+static bool is_mutable_place(Checker *checker, Expr *expr);
+
 static Type *check_unary(Checker *checker, Expr *expr) {
     Type *operand = check_expr(checker, expr->as.unary.operand);
     switch (expr->as.unary.op) {
@@ -502,8 +605,32 @@ static Type *check_unary(Checker *checker, Expr *expr) {
                 fail_at(expr->loc, "cannot dereference a non-pointer value");
             }
             return operand->element;
-        case TOK_AMP:
+        case TOK_AMP: {
+            Var *source = root_var(checker, expr->as.unary.operand);
+            if (!source) {
+                fail_at(expr->loc, "borrow requires a variable in v0.1");
+            }
+            int any = 0;
+            int borrowed_mut = 0;
+            borrow_flags(checker, source, &any, &borrowed_mut);
+            if (expr->as.unary.is_mut) {
+                if (any) {
+                    fail_at(expr->loc,
+                            "cannot borrow '%s' as mutable because it is already borrowed",
+                            source->name);
+                }
+                if (!is_mutable_place(checker, expr->as.unary.operand)) {
+                    fail_at(expr->loc, "cannot mutably borrow immutable value '%s'",
+                            source->name);
+                }
+            } else if (borrowed_mut) {
+                fail_at(expr->loc,
+                        "cannot borrow '%s' as shared because it is already mutably borrowed",
+                        source->name);
+            }
+            borrow_add(checker, source, expr->as.unary.is_mut, expr->loc);
             return ty_reference(operand, expr->as.unary.is_mut);
+        }
         default:
             fail_at(expr->loc, "unsupported unary operator");
             return ty_error();
@@ -572,7 +699,9 @@ static bool is_mutable_place(Checker *checker, Expr *expr) {
     if (!expr) return false;
     if (expr->kind == EXPR_VAR) {
         Var *var = lookup_var(checker->scope, expr->as.var_name);
-        return var && var->is_mut;
+        if (!var) return false;
+        if (var->is_mut) return true;
+        return var->type && var->type->kind == TY_REFERENCE && var->type->is_mut;
     }
     if (expr->kind == EXPR_FIELD) {
         return is_mutable_place(checker, expr->as.field.base);
@@ -674,6 +803,16 @@ static Type *check_method_call(Checker *checker, Expr *expr) {
                 fail_at(expr->loc,
                         "method '%s' requires a mutable receiver",
                         expr->as.method_call.method);
+            } else {
+                Var *source = root_var(checker, expr->as.method_call.base);
+                int any = 0;
+                int borrowed_mut = 0;
+                if (source) borrow_flags(checker, source, &any, &borrowed_mut);
+                if (any) {
+                    fail_at(expr->loc,
+                            "cannot borrow '%s' as mutable because it is already borrowed",
+                            source ? source->name : "receiver");
+                }
             }
         }
     } else {
@@ -862,6 +1001,13 @@ static Type *check_expr(Checker *checker, Expr *expr) {
             if (var->moved) {
                 fail_at(expr->loc, "use of moved value '%s'", expr->as.var_name);
             }
+            int any = 0;
+            int borrowed_mut = 0;
+            borrow_flags(checker, var, &any, &borrowed_mut);
+            if (borrowed_mut) {
+                fail_at(expr->loc, "cannot use '%s' while it is mutably borrowed",
+                        expr->as.var_name);
+            }
             type = var->type;
             break;
         }
@@ -910,14 +1056,31 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
                         type_label(type), type_label(init));
             }
             mark_moved(checker, stmt->as.let.init, init);
-            declare_var(checker->scope, stmt->as.let.name, type, stmt->as.let.is_mut,
-                        stmt->as.let.loc);
+            Var *declared = declare_var(checker, checker->scope, stmt->as.let.name,
+                                        type, stmt->as.let.is_mut, stmt->as.let.loc);
+            if (type_contains_reference(type)) {
+                adopt_temporary_borrows(checker, declared);
+            } else {
+                release_temporary_borrows(checker);
+            }
             break;
         }
         case STMT_ASSIGN: {
             Var *var = lookup_var(checker->scope, stmt->as.assign.name);
             if (!var) {
                 fail_at(stmt->as.assign.loc, "undefined variable '%s'", stmt->as.assign.name);
+            }
+            if (type_contains_reference(var->type)) {
+                fail_at(stmt->as.assign.loc,
+                        "assignment to a reference variable is not supported in v0.1");
+            }
+            int any = 0;
+            int borrowed_mut = 0;
+            borrow_flags(checker, var, &any, &borrowed_mut);
+            if (any) {
+                fail_at(stmt->as.assign.loc,
+                        "cannot assign to '%s' while it is borrowed",
+                        stmt->as.assign.name);
             }
             if (!var->is_mut) {
                 fail_at(stmt->as.assign.loc, "cannot assign to immutable variable '%s'",
@@ -957,6 +1120,10 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
                             "return type mismatch: expected '%s', got '%s'",
                             type_label(ret), type_label(value));
                 }
+                if (type_contains_reference(value)) {
+                    fail_at(stmt->as.ret.value->loc,
+                            "cannot return a reference from a function in v0.1");
+                }
                 mark_moved(checker, stmt->as.ret.value, value);
             }
             break;
@@ -969,6 +1136,7 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
             if (!is_bool_type(condition)) {
                 fail_at(stmt->as.if_stmt.condition->loc, "if condition must be bool");
             }
+            release_temporary_borrows(checker);
             check_block(checker, stmt->as.if_stmt.then_block);
             if (stmt->as.if_stmt.else_stmt) {
                 check_stmt(checker, stmt->as.if_stmt.else_stmt);
@@ -980,6 +1148,7 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
             if (!is_bool_type(condition)) {
                 fail_at(stmt->as.while_stmt.condition->loc, "while condition must be bool");
             }
+            release_temporary_borrows(checker);
             check_block(checker, stmt->as.while_stmt.body);
             break;
         }
@@ -987,6 +1156,7 @@ static void check_stmt(Checker *checker, Stmt *stmt) {
             check_block(checker, stmt);
             break;
     }
+    release_temporary_borrows(checker);
 }
 
 static void check_block(Checker *checker, Stmt *block) {
@@ -997,14 +1167,19 @@ static void check_block(Checker *checker, Stmt *block) {
     memset(&scope, 0, sizeof(scope));
     scope.parent = checker->scope;
     checker->scope = &scope;
+    checker->depth++;
     for (int i = 0; i < block->as.block.count; i++) {
         check_stmt(checker, block->as.block.items[i]);
     }
+    release_scope_borrows(checker, checker->depth);
+    checker->depth--;
     checker->scope = scope.parent;
 }
 
 static void check_function(Checker *checker, FnDecl *fn) {
+    release_all_borrows(checker);
     checker->current_fn = fn;
+    checker->depth = 0;
     GenericEnv env = make_param_env(fn->type_params, fn->type_param_count);
     checker->generics = &env;
     Scope scope;
@@ -1020,7 +1195,7 @@ static void check_function(Checker *checker, FnDecl *fn) {
         }
         Type *param_type = resolve_type(checker, fn->params[i].type,
                                         fn->params[i].loc);
-        declare_var(checker->scope, fn->params[i].name, param_type,
+        declare_var(checker, checker->scope, fn->params[i].name, param_type,
                     fn->params[i].is_self ? 0 : 1,
                     fn->params[i].loc);
     }
@@ -1030,6 +1205,7 @@ static void check_function(Checker *checker, FnDecl *fn) {
     if (return_type->kind != TY_VOID && !block_guarantees_return(fn->body)) {
         fail_at(fn->loc, "function '%s' must return a value on every path", fn->name);
     }
+    release_all_borrows(checker);
 
     checker->scope = scope.parent;
     checker->generics = NULL;
@@ -1192,6 +1368,10 @@ static void check_declarations(Checker *checker) {
             }
             decl->fields[j].type = resolve_type(checker, decl->fields[j].type,
                                                 decl->fields[j].loc);
+            if (type_contains_reference(decl->fields[j].type)) {
+                fail_at(decl->fields[j].loc,
+                        "reference fields are not supported in v0.1");
+            }
         }
         checker->generics = NULL;
     }
@@ -1212,6 +1392,10 @@ static void check_declarations(Checker *checker) {
                 decl->variants[j].payload[p].type =
                     resolve_type(checker, decl->variants[j].payload[p].type,
                                  decl->variants[j].payload[p].loc);
+                if (type_contains_reference(decl->variants[j].payload[p].type)) {
+                    fail_at(decl->variants[j].payload[p].loc,
+                            "reference payloads are not supported in v0.1");
+                }
             }
         }
         checker->generics = NULL;

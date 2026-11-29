@@ -37,6 +37,10 @@ fn main() -> i64 {
 and emits a PE32+ x86-64 executable that imports `ExitProcess` from
 `KERNEL32.dll`.
 
+The C seed is currently Windows x86-64 only. It is a bootstrap proof, not a
+cross-platform target backend yet. Linux ELF and macOS Mach-O output are later
+stages.
+
 This is enough to prove the C-style bootstrap path end to end:
 
 ```text
@@ -61,8 +65,9 @@ compiler can reproduce itself.
 
 ## Language-first track
 
-`src/` now contains the v0.1 language front end (lexer, parser, AST, basic type
-checker). It is independent of the bootstrap chain and currently stops before
-code generation. The next step is to extend the front end with `match`,
-generics, and static traits, then add a small C backend.
+`src/` now contains the v0.1 language front end (lexer, parser, AST, type
+checker, move checker, and lexical borrow checker). It is independent of the
+bootstrap chain and currently stops before code generation. The next step is
+lifetime/NLL borrow checking, then a small C backend and native target
+backends for Windows, Linux, and macOS.
 

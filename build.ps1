@@ -9,6 +9,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $IsWindows) {
+    throw "The C seed currently emits PE32+ and can only run its smoke test on Windows. Use build-lang.sh or build-lang.ps1 for the portable front end."
+}
 $root = $PSScriptRoot
 $build = Join-Path $root 'build'
 $source = Join-Path $root 'bootstrap\flintc0.c'

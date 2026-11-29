@@ -29,8 +29,32 @@ generation with an operating-system-capable core.
 - Integer, boolean, pointer, and reference values are copyable.
 - `&T` and `&mut T` are reference values and are copyable.
 - `unsafe` blocks permit raw pointers and low-level operations.
-- v0.1 implements move checking only. Borrow and lifetime checking is a later
-  pass; references currently have no aliasing or mutation exclusivity analysis.
+- v0.1 implements move checking and basic lexical borrow checking. Lifetime
+  parameters, non-lexical lifetimes, and full alias analysis are later passes.
+
+## References and borrowing
+
+`&value` creates a shared borrow and `&mut value` creates a mutable borrow.
+Both require a variable as the borrow root; borrowing a temporary is rejected.
+A mutable borrow also requires a mutable place, including a mutable value or
+a `&mut` reference.
+
+- A shared borrow allows reads and further shared borrows of the source.
+- A shared borrow blocks moving, assigning, or mutably borrowing the source.
+- A mutable borrow blocks all direct reads, moves, assignments, and further
+  borrows of the source.
+- A temporary borrow used as a call argument or in a condition ends after the
+  statement.
+- A `let` binding of reference type owns its borrow until the end of its
+  block. Leaving an inner block releases borrows created there.
+- References cannot be returned from a function, stored in struct fields, or
+  used as enum payloads in v0.1. These restrictions keep references local and
+  avoid unchecked escape.
+
+This is a conservative lexical model, not Rust's non-lexical lifetime
+analysis. It can reject programs that would be accepted after last-use
+analysis, but it does not accept a use, move, assignment, or mutable borrow
+that conflicts with a live borrow.
 
 ## Lexical structure
 
@@ -216,8 +240,8 @@ functions only; bounds on generic structs and enums are rejected in v0.1.
 
 Limits in this slice:
 
-- `self`, `&self`, and `&mut self` are supported; lifetimes and borrow
-  exclusivity are not checked.
+- `self`, `&self`, and `&mut self` are supported; lifetime parameters and
+  non-lexical borrow analysis are not checked.
 - `impl` targets must be concrete instantiations; `impl<T> Box<T>` is not
   implemented.
 - Duplicate inherent impls for the same target are rejected; one inherent
@@ -241,6 +265,11 @@ Limits in this slice:
 - A by-value method call moves a non-copy receiver.
 - A `&mut self` call requires a mutable receiver; a by-value method cannot be
   called through a reference.
+- `&mut` requires a mutable place.
+- A move, assignment, or mutable borrow is rejected while the source is
+  borrowed; a direct use is rejected while a mutable borrow is live.
+- Reference returns, reference fields, and reference enum payloads are
+  rejected in v0.1.
 - Struct literals must initialize every field exactly once.
 - Enum variants must receive the declared payload arity and types.
 - Generic declarations must use every type argument at instantiation sites.
@@ -275,8 +304,12 @@ Implemented by the current front end:
   exhaustiveness, and use-after-move for non-copy values.
 - Move checking marks owned struct/enum values as moved when they are
   assigned, passed by value, returned, or consumed by a by-value method.
-- Full borrow and lifetime checking is deferred to the next pass.
+- Lexical borrow checking tracks `&T` and `&mut T` loans per variable, honors
+  block scope, and releases temporary borrows after a statement.
+- Reference returns, reference fields, and reference enum payloads are
+  rejected to keep references local.
+- Lifetime parameters, non-lexical lifetimes, and partial moves are deferred.
 - Generic impls, default trait methods, associated functions without a
   receiver, and dynamic dispatch are deferred.
 
-Planned next: borrow checking, then a small C backend.
+Planned next: lifetime/NLL borrow checking, then a small C backend.

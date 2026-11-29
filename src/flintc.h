@@ -429,5 +429,6 @@ typedef struct {
 
 Program *parse_program(const char *source, const char *filename);
 void check_program(Program *program);
+void emit_c_file(Program *program, const char *path);
 
 #endif

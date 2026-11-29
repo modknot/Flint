@@ -37,8 +37,14 @@ Language v0.1 front end:
   v0.1. Lifetimes, non-lexical lifetimes, and partial moves are not implemented.
 - Reports line/column diagnostics.
 - Test corpus: `tests/lang/check` and `tests/lang/fail` (88 cases).
-- No code generation yet. The next language pass is lifetime/NLL borrow
-  checking, then a C backend.
+- C backend core subset: `flintc --emit-c <input.fl> <output.c>` emits portable
+  C11 for primitives, functions, calls, `let`, assignment, `return`, `if`,
+  `while`, non-generic structs, references, and pointers. A host C compiler
+  turns the generated C into a native executable. Arrays, strings, enums,
+  `match`, generics, traits, and methods are rejected with a diagnostic for now.
+- Codegen execution corpus: `tests/codegen` (9 cases).
+- This is not self-hosting yet. The next backend work is arrays, strings, FFI,
+  and enums, followed by a Flint-language compiler.
 
 Bootstrap track:
 
@@ -47,6 +53,8 @@ Bootstrap track:
 - It writes a PE32+ executable that calls `ExitProcess` with the returned
   value.
 - `tests/smoke.fl` returns `20`.
+- `flintc --emit-c` is the first stage-1 path: it lets a future Flint compiler
+  be lowered to C before the native bootstrap chain is complete.
 
 ## Platform support
 
@@ -57,7 +65,8 @@ Bootstrap track:
 - CI covers `ubuntu-latest`, `macos-latest`, and `windows-latest`.
 - Bootstrap C seed: Windows x86-64 only for now; it emits PE32+ and runs the
   Windows smoke test.
-- Native Flint output: not implemented yet. Target backends are a later stage.
+- C backend: emits portable C11; the generated executable follows the host C
+  compiler's platform. Native Flint output is not implemented yet.
 
 ## Build
 
@@ -83,6 +92,13 @@ Expected tail:
 
 ```text
 [lang] 88 passed, 0 failed
+[codegen] 9 passed, 0 failed
+```
+
+Emit C for a checked source file:
+
+```sh
+flintc --emit-c tests/codegen/001_return.fl build/001_return.c
 ```
 
 C seed bootstrap, Windows only:
@@ -106,12 +122,14 @@ src/lexer.c           lexer and token table
 src/types.c           type construction and comparison
 src/parser.c          recursive-descent parser and AST construction
 src/checker.c         name resolution, type, move, and borrow checking
+src/codegen.c         portable C11 backend for the core subset
 src/diag.c            diagnostics
 src/util.c            allocation and string helpers
 src/main.c            CLI: flintc --check <file.fl>
 tests/lang/           language check/fail corpus and runner
 tests/lang/run.ps1    PowerShell test runner
 tests/lang/run.sh     POSIX test runner
+tests/codegen/        C backend execution corpus and runners
 bootstrap/flintc0.c   C seed compiler (stage 0)
 tests/smoke.fl        minimal Flint program for the C seed
 build-lang.ps1        build the front end and run language tests (Windows)
@@ -120,17 +138,18 @@ build.ps1             build the C seed and run the smoke test (Windows)
 .github/workflows/    CI matrix for Windows, Linux, and macOS
 docs/bootstrap.md     bootstrap design and next stages
 docs/language-v0.1.md language v0.1 surface and rules
+docs/codegen.md       C backend subset and self-hosting path
 ```
 
 ## Next
 
 - Extend borrow checking with lifetimes, non-lexical lifetimes, and partial
   moves.
-- Add a small C backend and a freestanding target plan.
+- Grow the C backend with arrays, strings, `extern`/FFI, enums, and `match`.
+- Add a Flint-language compiler built from the growing core subset.
+- Run stage1 -> stage2 -> stage3 and require stage2 == stage3.
 - Make the bootstrap seed emit native Linux and macOS executables, not only
   PE32+.
-- Grow the C seed only as far as needed to compile the Flint compiler.
-- Run stage1 -> stage2 -> stage3 and require stage2 == stage3.
 
 ## License
 

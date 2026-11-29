@@ -34,7 +34,9 @@ static char *read_file(const char *path) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: flintc --check <file.fl>\n");
+    fprintf(stderr,
+            "usage: flintc --check <file.fl>\n"
+            "       flintc --emit-c <file.fl> <output.c>\n");
     return 2;
 }
 
@@ -43,15 +45,24 @@ int main(int argc, char **argv) {
         printf("flintc 0.1 (language front end)\n");
         return 0;
     }
-    if (argc != 3 || strcmp(argv[1], "--check") != 0) {
-        return usage();
+    if (argc == 3 && strcmp(argv[1], "--check") == 0) {
+        const char *path = argv[2];
+        g_file = path;
+        char *source = read_file(path);
+        Program *program = parse_program(source, path);
+        check_program(program);
+        printf("ok\n");
+        return g_had_error ? 1 : 0;
     }
-
-    const char *path = argv[2];
-    g_file = path;
-    char *source = read_file(path);
-    Program *program = parse_program(source, path);
-    check_program(program);
-    printf("ok\n");
-    return g_had_error ? 1 : 0;
+    if (argc == 4 && strcmp(argv[1], "--emit-c") == 0) {
+        const char *path = argv[2];
+        g_file = path;
+        char *source = read_file(path);
+        Program *program = parse_program(source, path);
+        check_program(program);
+        emit_c_file(program, argv[3]);
+        printf("[flintc] wrote %s\n", argv[3]);
+        return g_had_error ? 1 : 0;
+    }
+    return usage();
 }

@@ -28,3 +28,4 @@ mkdir -p "$build"
 "$compiler" -std=c11 -O2 -Wall -Wextra -o "$exe" "$root"/src/*.c
 echo "[flintc] front end built: $exe"
 sh "$root/tests/lang/run.sh" "$exe"
+sh "$root/tests/codegen/run.sh" "$exe" "$compiler"

@@ -63,4 +63,6 @@ Write-Host "[flintc] front end built: $exe"
 
 & (Join-Path $root 'tests/lang/run.ps1') -Flintc $exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& (Join-Path $root 'tests/codegen/run.ps1') -Flintc $exe -CC $compiler
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 exit 0

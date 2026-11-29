@@ -311,5 +311,9 @@ Implemented by the current front end:
 - Lifetime parameters, non-lexical lifetimes, and partial moves are deferred.
 - Generic impls, default trait methods, associated functions without a
   receiver, and dynamic dispatch are deferred.
+- A portable C backend covers primitives, functions, control flow, non-generic
+  structs, references, and pointers. Arrays, strings, enums, `match`, generics,
+  traits, and methods are rejected by the backend for now.
 
-Planned next: lifetime/NLL borrow checking, then a small C backend.
+Planned next: lifetime/NLL borrow checking, then backend support for arrays,
+strings, FFI, enums, and `match`, followed by a Flint-language compiler.

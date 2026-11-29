@@ -1,0 +1,10 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn main() -> i64 {
+    let p: Point = Point { x: 4, y: 5 };
+    let r: &Point = &p;
+    return r.x * 10 + r.y;
+}

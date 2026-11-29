@@ -49,15 +49,39 @@ flintc0.exe -> smoke.exe
 smoke.exe -> exit code 20
 ```
 
+The language front end now also has a portable C backend:
+
+```text
+flintc --emit-c compiler.fl compiler.c
+host C compiler -> compiler executable
+```
+
+The backend currently covers primitives, functions, control flow, non-generic
+structs, references, and pointers. It rejects arrays, strings, enums, `match`,
+generics, traits, and methods. See `docs/codegen.md`.
+
+## Self-hosting status
+
+Flint is not self-hosted yet. The missing pieces are not cosmetic:
+
+- the language cannot yet express arrays, strings, file I/O, and `extern`
+  calls needed by a compiler front end;
+- the C backend does not yet cover enums, `match`, or generics;
+- there is no Flint-language compiler source tree to build.
+
+The first honest stage-1 milestone is a Flint compiler that can parse and
+check a small Flint source file through the C backend, not a full replacement
+of the current C front end.
+
 ## Next stages
 
-- Grow the C seed until it can compile the subset used by the first
-  Flint-language compiler.
-- Write the first Flint compiler under `src/` using only that subset.
-- Compile it with `flintc0` to produce `stage1`.
+- Grow the C backend with arrays, strings, `extern`/FFI, enums, and `match`.
+- Write the first Flint compiler under `src/` using the supported subset.
+- Compile it with `flintc --emit-c` and a host C compiler to produce `stage1`.
 - Let `stage1` compile itself to `stage2`, and `stage2` to `stage3`.
 - Require `stage2 == stage3`.
-- Stop using `flintc0` for normal builds. Keep it only as a bootstrap seed.
+- Stop using `flintc0` and the C front end for normal builds. Keep the C seed
+  only as a bootstrap proof.
 
 The C seed is not allowed to grow into a second permanent compiler. It should
 stay small enough to audit and should be retired as soon as the Flint
@@ -65,9 +89,9 @@ compiler can reproduce itself.
 
 ## Language-first track
 
-`src/` now contains the v0.1 language front end (lexer, parser, AST, type
-checker, move checker, and lexical borrow checker). It is independent of the
-bootstrap chain and currently stops before code generation. The next step is
-lifetime/NLL borrow checking, then a small C backend and native target
-backends for Windows, Linux, and macOS.
+`src/` contains the v0.1 language front end (lexer, parser, AST, type checker,
+move checker, and lexical borrow checker) plus the C backend core subset. The
+next language pass is lifetime/NLL borrow checking; the next backend pass is
+arrays, strings, FFI, and enums.
+
 

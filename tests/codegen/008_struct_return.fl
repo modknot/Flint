@@ -1,0 +1,13 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn origin() -> Point {
+    return Point { x: 3, y: 4 };
+}
+
+fn main() -> i64 {
+    let p: Point = origin();
+    return p.x + p.y;
+}

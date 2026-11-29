@@ -152,6 +152,82 @@ static bool stmt_guarantees_return(Stmt *stmt) {
 
 static Type *check_expr(Checker *checker, Expr *expr);
 
+static Type *check_match(Checker *checker, Expr *expr) {
+    Type *scrutinee = check_expr(checker, expr->as.match_expr.scrutinee);
+    if (scrutinee->kind != TY_NAMED) {
+        fail_at(expr->as.match_expr.scrutinee->loc, "match scrutinee must be an enum");
+    }
+    EnumDecl *decl = find_enum(checker->program, scrutinee->name);
+    if (!decl) {
+        fail_at(expr->as.match_expr.scrutinee->loc, "match scrutinee must be an enum");
+    }
+    if (expr->as.match_expr.count == 0) {
+        fail_at(expr->loc, "match expression must have at least one arm");
+    }
+
+    bool *covered = xcalloc((size_t)decl->variant_count, sizeof(bool));
+    bool wildcard = false;
+    Type *result = NULL;
+
+    for (int i = 0; i < expr->as.match_expr.count; i++) {
+        MatchArm *arm = &expr->as.match_expr.arms[i];
+        Pattern *pattern = arm->pattern;
+
+        Scope scope;
+        memset(&scope, 0, sizeof(scope));
+        scope.parent = checker->scope;
+        checker->scope = &scope;
+
+        if (pattern->kind == PAT_WILDCARD) {
+            wildcard = true;
+        } else if (pattern->kind == PAT_ENUM) {
+            if (strcmp(pattern->as.enum_pattern.enum_name, decl->name) != 0) {
+                fail_at(pattern->loc, "pattern enum '%s' does not match scrutinee enum '%s'",
+                        pattern->as.enum_pattern.enum_name, decl->name);
+            }
+            EnumVariant *variant = find_variant(decl, pattern->as.enum_pattern.variant);
+            if (!variant) {
+                fail_at(pattern->loc, "unknown variant '%s' of enum '%s'",
+                        pattern->as.enum_pattern.variant, decl->name);
+            }
+            if (variant->payload_count != pattern->as.enum_pattern.binding_count) {
+                fail_at(pattern->loc, "variant '%s' expects %d bindings, got %d",
+                        variant->name, variant->payload_count,
+                        pattern->as.enum_pattern.binding_count);
+            }
+            for (int b = 0; b < pattern->as.enum_pattern.binding_count; b++) {
+                const char *name = pattern->as.enum_pattern.bindings[b];
+                if (strcmp(name, "_") == 0) continue;
+                declare_var(checker->scope, name, variant->payload[b].type, 0, pattern->loc);
+            }
+            int variant_index = (int)(variant - decl->variants);
+            covered[variant_index] = true;
+        } else {
+            fail_at(pattern->loc, "only enum and wildcard patterns are implemented in v0.1");
+        }
+
+        Type *body = check_expr(checker, arm->body);
+        if (result == NULL) {
+            result = body;
+        } else if (!is_assignable(body, result)) {
+            fail_at(arm->body->loc, "match arm type mismatch");
+        }
+        checker->scope = scope.parent;
+    }
+
+    if (!wildcard) {
+        for (int i = 0; i < decl->variant_count; i++) {
+            if (!covered[i]) {
+                fail_at(expr->loc, "match is not exhaustive: missing variant '%s'",
+                        decl->variants[i].name);
+            }
+        }
+    }
+
+    return result ? result : ty_error();
+}
+
+
 static Type *check_binary(Checker *checker, Expr *expr) {
     Type *left = check_expr(checker, expr->as.binary.left);
     Type *right = check_expr(checker, expr->as.binary.right);
@@ -357,6 +433,9 @@ static Type *check_expr(Checker *checker, Expr *expr) {
             break;
         case EXPR_ENUM_LIT:
             type = check_enum_lit(checker, expr);
+            break;
+        case EXPR_MATCH:
+            type = check_match(checker, expr);
             break;
     }
     expr->type = type;

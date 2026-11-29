@@ -103,14 +103,20 @@ while x > 0 { return x; }
 - Struct construction `Point { x: 1, y: 2 }`.
 - Enum construction `Shape::Circle(5)` and `Shape::Empty`.
 
-## Match (planned, parser reserved)
+## Match
+
+`match` over an enum supports variant patterns and a wildcard:
 
 ```flint
 match shape {
     Shape::Empty => 0,
     Shape::Circle(r) => r * r,
+    _ => -1,
 }
 ```
+
+Every enum variant must be covered unless a `_` arm is present. Literal
+patterns and nested patterns are not implemented yet.
 
 ## Type rules
 
@@ -136,10 +142,12 @@ programs rather than guess. Tests live under `tests/lang/`:
 Implemented by the current front end:
 
 - Lexer, parser, AST, line/column diagnostics.
-- `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`.
+- `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
+  `match` over enums with variant and wildcard patterns.
 - Calls, field access, indexing, struct and enum construction.
-- Basic type checking and duplicate/undefined-name checks.
+- Basic type checking, duplicate/undefined-name checks, and enum match
+  exhaustiveness.
 - Move checking is deferred to the next pass.
 
-Planned next: `match`, generics, traits, references, `impl`, and a small C
+Planned next: generics, static traits, `impl`, references, and a small C
 backend.

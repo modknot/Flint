@@ -15,13 +15,15 @@ Language v0.1 front end:
 
 - Modular C sources: `lexer.c`, `parser.c`, `checker.c`, `types.c`, `diag.c`,
   `util.c`, `main.c`, with `flintc.h`.
-- Accepts `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`.
+- Accepts `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
+  and `match` over enums.
 - Checks calls, field access, indexing, struct/enum construction, argument
-  types, return types, duplicate names, and missing returns.
+  types, return types, duplicate names, missing returns, and enum match
+  exhaustiveness.
 - Reports line/column diagnostics.
-- Test corpus: `tests/lang/check` and `tests/lang/fail` (22 cases).
-- No code generation yet. `match`, generics, traits, references, and borrow
-  checking are later passes.
+- Test corpus: `tests/lang/check` and `tests/lang/fail` (28 cases).
+- No code generation yet. Generics, traits, references, and borrow checking
+  are later passes.
 
 Bootstrap track:
 
@@ -48,7 +50,7 @@ pwsh -NoProfile -File build-lang.ps1
 Expected tail:
 
 ```text
-[lang] 22 passed, 0 failed
+[lang] 28 passed, 0 failed
 ```
 
 C seed bootstrap:
@@ -86,7 +88,7 @@ docs/language-v0.1.md language v0.1 surface and rules
 
 ## Next
 
-- Add `match` to the parser and checker, then generics and static traits.
+- Add generics and static traits, then references and move checking.
 - Add a small C backend and a freestanding target plan.
 - Grow the C seed only as far as needed to compile the Flint compiler.
 - Run stage1 -> stage2 -> stage3 and require stage2 == stage3.

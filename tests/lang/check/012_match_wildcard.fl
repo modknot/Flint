@@ -1,0 +1,15 @@
+enum Shape {
+    Empty,
+    Circle(i64),
+}
+
+fn value(s: Shape) -> i64 {
+    return match s {
+        Shape::Circle(r) => r,
+        _ => 0,
+    };
+}
+
+fn main() -> i64 {
+    return value(Shape::Empty);
+}

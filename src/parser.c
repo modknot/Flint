@@ -99,6 +99,16 @@ static void push_variant(EnumVariant **variants, int *count, EnumVariant variant
     (*variants)[(*count)++] = variant;
 }
 
+static void push_match_arm(MatchExpr *match, MatchArm arm) {
+    match->arms = xrealloc(match->arms, sizeof(MatchArm) * (size_t)(match->count + 1));
+    match->arms[match->count++] = arm;
+}
+
+static void push_binding(char ***bindings, int *count, const char *name) {
+    *bindings = xrealloc(*bindings, sizeof(char *) * (size_t)(*count + 1));
+    (*bindings)[(*count)++] = (char *)name;
+}
+
 static void push_struct(Program *program, StructDecl decl) {
     program->structs = xrealloc(program->structs, sizeof(StructDecl) * (size_t)(program->struct_count + 1));
     program->structs[program->struct_count++] = decl;
@@ -161,8 +171,105 @@ static void parse_call_args(Parser *parser, Expr ***args, int *count) {
     parser_expect(parser, TOK_RPAREN, "')'");
 }
 
+static bool token_is_underscore(Token *token) {
+    return token->length == 1 && token->text[0] == '_';
+}
+
+static Pattern *new_pattern(PatternKind kind, Loc loc) {
+    Pattern *pattern = xcalloc(1, sizeof(Pattern));
+    pattern->kind = kind;
+    pattern->loc = loc;
+    return pattern;
+}
+
+static void parse_pattern_bindings(Parser *parser, Pattern *pattern) {
+    if (!parser_match(parser, TOK_LPAREN)) return;
+    if (!parser_check(parser, TOK_RPAREN)) {
+        while (true) {
+            Token *binding = parser_peek(parser);
+            if (binding->kind != TOK_IDENT) {
+                fail_at(binding->loc, "expected a payload binding or '_'");
+            }
+            parser_advance(parser);
+            push_binding(&pattern->as.enum_pattern.bindings,
+                         &pattern->as.enum_pattern.binding_count,
+                         token_name(binding));
+            if (!parser_match(parser, TOK_COMMA)) break;
+            if (parser_check(parser, TOK_RPAREN)) break;
+        }
+    }
+    parser_expect(parser, TOK_RPAREN, "')'");
+}
+
+static Pattern *parse_pattern(Parser *parser) {
+    Token *token = parser_peek(parser);
+    if (token->kind == TOK_INT) {
+        parser_advance(parser);
+        Pattern *pattern = new_pattern(PAT_INT, token->loc);
+        pattern->as.integer = token->integer;
+        return pattern;
+    }
+    if (token->kind == TOK_KW_TRUE || token->kind == TOK_KW_FALSE) {
+        parser_advance(parser);
+        Pattern *pattern = new_pattern(PAT_BOOL, token->loc);
+        pattern->as.boolean = token->kind == TOK_KW_TRUE;
+        return pattern;
+    }
+    if (token->kind == TOK_IDENT && token_is_underscore(token)) {
+        parser_advance(parser);
+        return new_pattern(PAT_WILDCARD, token->loc);
+    }
+    if (token->kind == TOK_IDENT) {
+        parser_advance(parser);
+        if (!parser_check(parser, TOK_COLON_COLON)) {
+            fail_at(token->loc, "binding patterns outside enum variants are not implemented");
+        }
+        parser_expect(parser, TOK_COLON_COLON, "'::'");
+        Token *variant = parser_expect_ident(parser, "enum variant");
+        Pattern *pattern = new_pattern(PAT_ENUM, token->loc);
+        pattern->as.enum_pattern.enum_name = token_name(token);
+        pattern->as.enum_pattern.variant = token_name(variant);
+        parse_pattern_bindings(parser, pattern);
+        return pattern;
+    }
+    fail_at(token->loc, "expected a pattern, got %s", token_kind_name(token->kind));
+    return NULL;
+}
+
+static Expr *parse_match_expr(Parser *parser) {
+    Token *keyword = parser_expect(parser, TOK_KW_MATCH, "'match'");
+    Expr *scrutinee = parse_expr(parser, 1, false);
+    parser_expect(parser, TOK_LBRACE, "'{'");
+    Expr *expr = new_expr(EXPR_MATCH, keyword->loc);
+    expr->as.match_expr.scrutinee = scrutinee;
+    expr->as.match_expr.arms = NULL;
+    expr->as.match_expr.count = 0;
+    while (!parser_check(parser, TOK_RBRACE)) {
+        if (parser_check(parser, TOK_EOF)) {
+            fail_at(parser_peek(parser)->loc, "unterminated match expression");
+        }
+        Pattern *pattern = parse_pattern(parser);
+        parser_expect(parser, TOK_FAT_ARROW, "'=>'");
+        Expr *body = parse_expr(parser, 1, true);
+        MatchArm arm;
+        arm.pattern = pattern;
+        arm.body = body;
+        arm.loc = pattern->loc;
+        push_match_arm(&expr->as.match_expr, arm);
+        if (!parser_match(parser, TOK_COMMA)) {
+            if (parser_check(parser, TOK_RBRACE)) break;
+            fail_at(parser_peek(parser)->loc, "expected ',' or '}' after match arm");
+        }
+    }
+    parser_expect(parser, TOK_RBRACE, "'}'");
+    return expr;
+}
+
 static Expr *parse_primary(Parser *parser, bool allow_struct_lit) {
     Token *token = parser_peek(parser);
+    if (token->kind == TOK_KW_MATCH) {
+        return parse_match_expr(parser);
+    }
     if (token->kind == TOK_INT) {
         parser_advance(parser);
         Expr *expr = new_expr(EXPR_INT, token->loc);
@@ -429,10 +536,6 @@ static Stmt *parse_block(Parser *parser) {
             assign->as.assign.loc = name->loc;
             push_stmt(&stmt->as.block, assign);
             continue;
-        }
-
-        if (parser_check(parser, TOK_KW_MATCH)) {
-            fail_at(token->loc, "match is reserved but not implemented in v0.1");
         }
 
         Expr *expr = parse_expr(parser, 1, true);

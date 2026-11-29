@@ -1,0 +1,11 @@
+enum Shape {
+    Empty,
+    Circle(i64),
+}
+
+fn main() -> i64 {
+    let s: Shape = Shape::Empty;
+    return match s {
+        Shape::Empty => 0,
+    };
+}

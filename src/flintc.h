@@ -149,10 +149,46 @@ typedef enum {
     EXPR_FIELD,
     EXPR_INDEX,
     EXPR_STRUCT_LIT,
-    EXPR_ENUM_LIT
+    EXPR_ENUM_LIT,
+    EXPR_MATCH
 } ExprKind;
 
 typedef struct Expr Expr;
+
+typedef enum {
+    PAT_WILDCARD = 0,
+    PAT_INT,
+    PAT_BOOL,
+    PAT_ENUM
+} PatternKind;
+
+typedef struct {
+    PatternKind kind;
+    Loc loc;
+    union {
+        long long integer;
+        bool boolean;
+        struct {
+            const char *enum_name;
+            const char *variant;
+            char **bindings;
+            int binding_count;
+        } enum_pattern;
+    } as;
+} Pattern;
+
+typedef struct {
+    Pattern *pattern;
+    Expr *body;
+    Loc loc;
+} MatchArm;
+
+typedef struct {
+    Expr *scrutinee;
+    MatchArm *arms;
+    int count;
+} MatchExpr;
+
 
 typedef struct {
     const char *name;
@@ -216,6 +252,7 @@ struct Expr {
         IndexExpr index;
         StructLitExpr struct_lit;
         EnumLitExpr enum_lit;
+        MatchExpr match_expr;
     } as;
 };
 

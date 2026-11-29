@@ -1,0 +1,14 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Rect {
+    min: Point,
+    max: Point,
+}
+
+fn main() -> i64 {
+    let r: Rect = Rect { min: Point { x: 0, y: 0 }, max: Point { x: 10, y: 10 } };
+    return r.max.x - r.min.x;
+}

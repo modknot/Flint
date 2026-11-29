@@ -1,0 +1,4 @@
+fn main() -> i64 {
+    let x: Nope = 1;
+    return 0;
+}

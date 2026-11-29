@@ -58,3 +58,11 @@ smoke.exe -> exit code 20
 The C seed is not allowed to grow into a second permanent compiler. It should
 stay small enough to audit and should be retired as soon as the Flint
 compiler can reproduce itself.
+
+## Language-first track
+
+`src/` now contains the v0.1 language front end (lexer, parser, AST, basic type
+checker). It is independent of the bootstrap chain and currently stops before
+code generation. The next step is to extend the front end with `match`,
+generics, and static traits, then add a small C backend.
+

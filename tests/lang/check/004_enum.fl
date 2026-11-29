@@ -1,0 +1,10 @@
+enum Shape {
+    Empty,
+    Circle(i64),
+}
+
+fn main() -> i64 {
+    let s: Shape = Shape::Circle(5);
+    let e: Shape = Shape::Empty;
+    return 0;
+}

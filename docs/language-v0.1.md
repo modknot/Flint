@@ -1,0 +1,145 @@
+# Flint Language v0.1 (Draft)
+
+Status: language-first milestone. This document defines the surface that the
+front end is allowed to accept. The compiler, not this document, is the source
+of truth.
+
+## Goals
+
+Flint is a systems language. The long-term target is C/Rust-class code
+generation with an operating-system-capable core.
+
+- Ahead-of-time compilation, no mandatory runtime, no tracing GC.
+- High-level syntax with zero-cost abstractions: structs, enums, pattern
+  matching, generics, traits, closures.
+- Explicit low-level control: raw pointers, `unsafe`, C ABI, inline assembly.
+- One language, two safety modes: `core`/`unsafe` and checked `safe`.
+
+## Non-goals for v0.1
+
+- Garbage collection, exceptions, reflection, class inheritance.
+- Full Rust-style borrow checking.
+- LLVM backend, self-hosting, operating-system code.
+- Macros, operator overloading, variadic generics.
+
+## Memory model
+
+- Values are owned by their binding by default.
+- Assignment and argument passing move a non-copy value.
+- Integer, boolean, pointer, and reference values are copyable.
+- `&T` and `&mut T` are planned; v0.1 reserves their syntax.
+- `unsafe` blocks permit raw pointers and low-level operations.
+- v0.1 implements move checking only. Borrow checking is a later pass.
+
+## Lexical structure
+
+- Comments: `// line` and `/* block */`.
+- Identifiers: ASCII letters, digits, `_`; must not start with a digit.
+- Integer literals: decimal, optional `0x` hexadecimal.
+- Booleans: `true`, `false`.
+- Keywords: `fn`, `let`, `mut`, `struct`, `enum`, `match`, `if`, `else`,
+  `while`, `return`, `true`, `false`, `unsafe`, `extern`, `as`, `impl`,
+  `trait`, `mod`, `use`, `pub`.
+
+## Types
+
+Primitive:
+
+```text
+i8 i16 i32 i64
+u8 u16 u32 u64
+bool
+```
+
+Composite and low-level:
+
+```text
+Name                 named struct or enum
+&Type                shared reference (reserved)
+&mut Type            mutable reference (reserved)
+*Type                raw pointer
+[Type; N]            fixed array
+(Type, Type, ...)    tuple (planned)
+```
+
+## Declarations
+
+```flint
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+enum Shape {
+    Empty,
+    Circle(i64),
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+```
+
+## Statements
+
+```flint
+let x: i64 = 20;
+let mut y: i64 = 1;
+y = y + 1;
+return x + y;
+if x == 20 { return 1; } else { return 0; }
+while x > 0 { return x; }
+```
+
+`let` requires a type annotation in v0.1. A block introduces a scope.
+
+## Expressions
+
+- Literals, variables, function calls.
+- Unary `-`, `!`, `*`, `&`.
+- Binary `+ - * / %`, comparisons, `&&`, `||`.
+- Field access `value.field`.
+- Indexing `array[index]`.
+- Struct construction `Point { x: 1, y: 2 }`.
+- Enum construction `Shape::Circle(5)` and `Shape::Empty`.
+
+## Match (planned, parser reserved)
+
+```flint
+match shape {
+    Shape::Empty => 0,
+    Shape::Circle(r) => r * r,
+}
+```
+
+## Type rules
+
+- Arithmetic and ordering require integer operands of the same type.
+- `&&`, `||`, `!` require `bool`.
+- `==` and `!=` require equal operand types.
+- Function calls check arity and argument types.
+- Struct literals must initialize every field exactly once.
+- Enum variants must receive the declared payload arity and types.
+- A non-void function must return a value on every reachable path.
+
+## Diagnostics
+
+Every error reports a line and column. The front end must reject malformed
+programs rather than guess. Tests live under `tests/lang/`:
+
+- `tests/lang/check` contains programs that must pass.
+- `tests/lang/fail` contains programs that must fail; each `.expected`
+  file names the required diagnostic substring.
+
+## v0.1 implementation slice
+
+Implemented by the current front end:
+
+- Lexer, parser, AST, line/column diagnostics.
+- `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`.
+- Calls, field access, indexing, struct and enum construction.
+- Basic type checking and duplicate/undefined-name checks.
+- Move checking is deferred to the next pass.
+
+Planned next: `match`, generics, traits, references, `impl`, and a small C
+backend.

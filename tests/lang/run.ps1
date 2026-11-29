@@ -49,3 +49,4 @@ foreach ($file in Get-ChildItem -LiteralPath (Join-Path $casesRoot 'fail') -Filt
 
 Write-Host "[lang] $passed passed, $failed failed"
 if ($failed -ne 0) { exit 1 }
+exit 0

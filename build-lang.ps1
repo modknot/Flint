@@ -62,3 +62,5 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
 Write-Host "[flintc] front end built: $exe"
 
 & (Join-Path $root 'tests/lang/run.ps1') -Flintc $exe
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+exit 0

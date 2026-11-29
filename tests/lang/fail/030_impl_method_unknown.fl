@@ -6,5 +6,7 @@ struct Point {
 }
 
 impl Marker for Point {
-    fn value(self) -> i64;
+    fn value(self) -> i64 {
+        return self.x;
+    }
 }

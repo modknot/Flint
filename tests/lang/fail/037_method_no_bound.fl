@@ -1,0 +1,3 @@
+fn show_it<T>(x: T) -> i64 {
+    return x.show();
+}

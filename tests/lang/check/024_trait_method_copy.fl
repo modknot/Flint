@@ -1,0 +1,14 @@
+trait Get {
+    fn get(self) -> i64;
+}
+
+impl Get for i64 {
+    fn get(self) -> i64 {
+        return self;
+    }
+}
+
+fn main() -> i64 {
+    let x: i64 = 5;
+    return x.get() + x.get();
+}

@@ -1,0 +1,18 @@
+struct Box<T> {
+    value: T,
+}
+
+trait Get {
+    fn get(self) -> i64;
+}
+
+impl Get for Box<i64> {
+    fn get(self) -> i64 {
+        return self.value;
+    }
+}
+
+fn main() -> i64 {
+    let b: Box<i64> = Box::<i64> { value: 7 };
+    return b.get();
+}

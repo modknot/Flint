@@ -1,0 +1,3 @@
+trait Show {
+    fn show() -> i64;
+}

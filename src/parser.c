@@ -144,6 +144,11 @@ static void push_impl(Program *program, ImplDecl decl) {
     program->impls[program->impl_count++] = decl;
 }
 
+static void push_method(FnDecl **methods, int *count, FnDecl method) {
+    *methods = xrealloc(*methods, sizeof(FnDecl) * (size_t)(*count + 1));
+    (*methods)[(*count)++] = method;
+}
+
 static Type *parse_type(Parser *parser);
 
 static Expr *parse_expr(Parser *parser, int min_precedence, bool allow_struct_lit);
@@ -234,6 +239,10 @@ static void parse_call_args(Parser *parser, Expr ***args, int *count) {
 
 static bool token_is_underscore(Token *token) {
     return token->length == 1 && token->text[0] == '_';
+}
+
+static bool token_is_self(Token *token) {
+    return token->length == 4 && memcmp(token->text, "self", 4) == 0;
 }
 
 static Pattern *new_pattern(PatternKind kind, Loc loc) {
@@ -467,7 +476,19 @@ static Expr *parse_unary(Parser *parser, bool allow_struct_lit) {
     while (true) {
         if (parser_check(parser, TOK_DOT)) {
             parser_advance(parser);
-            Token *field = parser_expect_ident(parser, "field name");
+            Token *field = parser_expect_ident(parser, "field or method name");
+            if (parser_check(parser, TOK_LPAREN)) {
+                Expr *call = new_expr(EXPR_METHOD_CALL, field->loc);
+                call->as.method_call.base = expr;
+                call->as.method_call.method = token_name(field);
+                Expr **args = NULL;
+                int count = 0;
+                parse_call_args(parser, &args, &count);
+                call->as.method_call.args = args;
+                call->as.method_call.count = count;
+                expr = call;
+                continue;
+            }
             Expr *field_expr = new_expr(EXPR_FIELD, field->loc);
             field_expr->as.field.base = expr;
             field_expr->as.field.field = token_name(field);
@@ -719,7 +740,7 @@ static EnumDecl parse_enum(Parser *parser) {
     return decl;
 }
 
-static FnDecl parse_function(Parser *parser) {
+static FnDecl parse_function_common(Parser *parser, bool allow_signature) {
     Token *keyword = parser_expect(parser, TOK_KW_FN, "'fn'");
     Token *name = parser_expect_ident(parser, "function name");
     FnDecl decl;
@@ -730,13 +751,21 @@ static FnDecl parse_function(Parser *parser) {
     parser_expect(parser, TOK_LPAREN, "'('");
     if (!parser_check(parser, TOK_RPAREN)) {
         while (true) {
-            Token *param_name = parser_expect_ident(parser, "parameter name");
-            parser_expect(parser, TOK_COLON, "':'");
-            Type *param_type = parse_type(parser);
             Param param;
-            param.name = token_name(param_name);
-            param.type = param_type;
-            param.loc = param_name->loc;
+            memset(&param, 0, sizeof(param));
+            if (parser_check(parser, TOK_IDENT) && token_is_self(parser_peek(parser))) {
+                Token *self = parser_advance(parser);
+                param.name = "self";
+                param.type = ty_param("Self");
+                param.is_self = 1;
+                param.loc = self->loc;
+            } else {
+                Token *param_name = parser_expect_ident(parser, "parameter name");
+                parser_expect(parser, TOK_COLON, "':'");
+                param.name = token_name(param_name);
+                param.type = parse_type(parser);
+                param.loc = param_name->loc;
+            }
             push_param(&decl.params, &decl.param_count, param);
             if (!parser_match(parser, TOK_COMMA)) break;
             if (parser_check(parser, TOK_RPAREN)) break;
@@ -748,19 +777,35 @@ static FnDecl parse_function(Parser *parser) {
     } else {
         decl.return_type = ty_void();
     }
-    decl.body = parse_block(parser);
+    if (parser_check(parser, TOK_LBRACE)) {
+        decl.body = parse_block(parser);
+    } else if (allow_signature && parser_check(parser, TOK_SEMI)) {
+        parser_advance(parser);
+/* body intentionally absent for a trait method signature */
+    } else {
+        fail_at(parser_peek(parser)->loc, "expected function body");
+    }
     return decl;
+}
+
+static FnDecl parse_function(Parser *parser) {
+    return parse_function_common(parser, false);
 }
 
 static TraitDecl parse_trait(Parser *parser) {
     Token *keyword = parser_expect(parser, TOK_KW_TRAIT, "'trait'");
     Token *name = parser_expect_ident(parser, "trait name");
     TraitDecl decl;
+    memset(&decl, 0, sizeof(decl));
     decl.name = token_name(name);
     decl.loc = keyword->loc;
     parser_expect(parser, TOK_LBRACE, "'{'");
-    if (!parser_check(parser, TOK_RBRACE)) {
-        fail_at(parser_peek(parser)->loc, "trait methods are not implemented in v0.1");
+    while (!parser_check(parser, TOK_RBRACE)) {
+        FnDecl method = parse_function_common(parser, true);
+        if (method.body) {
+            fail_at(method.loc, "trait methods cannot have bodies in v0.1");
+        }
+        push_method(&decl.methods, &decl.method_count, method);
     }
     parser_expect(parser, TOK_RBRACE, "'}'");
     parser_match(parser, TOK_SEMI);
@@ -773,12 +818,14 @@ static ImplDecl parse_impl(Parser *parser) {
     parser_expect(parser, TOK_KW_FOR, "'for'");
     Type *target = parse_type(parser);
     ImplDecl decl;
+    memset(&decl, 0, sizeof(decl));
     decl.trait_name = token_name(trait_name);
     decl.target = target;
     decl.loc = keyword->loc;
     parser_expect(parser, TOK_LBRACE, "'{'");
-    if (!parser_check(parser, TOK_RBRACE)) {
-        fail_at(parser_peek(parser)->loc, "impl methods are not implemented in v0.1");
+    while (!parser_check(parser, TOK_RBRACE)) {
+        FnDecl method = parse_function_common(parser, false);
+        push_method(&decl.methods, &decl.method_count, method);
     }
     parser_expect(parser, TOK_RBRACE, "'}'");
     parser_match(parser, TOK_SEMI);

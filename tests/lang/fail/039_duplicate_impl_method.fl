@@ -1,0 +1,17 @@
+trait Show {
+    fn show(self) -> i64;
+}
+
+struct Point {
+    x: i64,
+}
+
+impl Show for Point {
+    fn show(self) -> i64 {
+        return self.x;
+    }
+
+    fn show(self) -> i64 {
+        return self.x;
+    }
+}

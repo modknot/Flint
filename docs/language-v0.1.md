@@ -153,27 +153,56 @@ still a type parameter. Values of type `T` are treated as non-copy.
 
 ## Traits
 
-Traits are marker traits in v0.1. They introduce static bounds but do not
-yet declare or dispatch methods:
+Traits declare method signatures. Every method takes `self` by value as its
+first parameter and an `impl` supplies the body:
 
 ```flint
-trait Numeric {
+struct Point {
+    x: i64,
 }
 
-impl Numeric for i64 {
+trait Show {
+    fn show(self) -> i64;
 }
 
-fn identity<T: Numeric>(x: T) -> T {
-    return x;
+impl Show for Point {
+    fn show(self) -> i64 {
+        return self.x;
+    }
 }
+
+let p: Point = Point { x: 7 };
+p.show();
+```
+
+Trait methods are statically dispatched. A concrete receiver resolves to the
+matching `impl` method. A generic receiver `T` resolves through its trait
+bound:
+
+```flint
+fn show_it<T: Show>(x: T) -> i64 {
+    return x.show();
+}
+
+show_it::<Point>(p);
 ```
 
 At a generic call site the checker requires an `impl` for every concrete
 type argument. A bound on a type parameter that is itself unresolved cannot
 be proven yet and is rejected. Trait bounds are accepted on generic
 functions only; bounds on generic structs and enums are rejected in v0.1.
-Trait and impl bodies must be empty; method syntax is reserved for the next
-pass.
+
+Limits in this slice:
+
+- `self` is by value only; `&self` and `&mut self` are not implemented.
+- Methods are trait methods only; inherent `impl Type` blocks are not
+  implemented.
+- `impl` targets must be concrete types; generic impls are not implemented.
+- Trait methods cannot have default bodies, and every declared method must
+  be implemented.
+- Generic methods, method overloading, and dynamic dispatch are not
+  implemented.
+- Calling a method with a non-copy receiver moves it, following move rules.
 
 ## Type rules
 
@@ -181,6 +210,9 @@ pass.
 - `&&`, `||`, `!` require `bool`.
 - `==` and `!=` require equal operand types.
 - Function calls check arity and argument types.
+- Method calls check trait method availability, arity, argument types, and
+  receiver type.
+- A by-value method call moves a non-copy receiver.
 - Struct literals must initialize every field exactly once.
 - Enum variants must receive the declared payload arity and types.
 - Generic declarations must use every type argument at instantiation sites.
@@ -205,14 +237,16 @@ Implemented by the current front end:
 - `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
   `match` over enums with variant and wildcard patterns.
 - Generic functions, structs, and enums with explicit type arguments.
-- Marker traits, `impl` declarations, and generic trait bounds.
-- Calls, field access, indexing, struct and enum construction.
+- Traits with method signatures, `impl` bodies, static method dispatch, and
+  generic trait bounds.
+- Calls, method calls, field access, indexing, struct and enum construction.
 - Basic type checking, duplicate/undefined-name checks, enum match
   exhaustiveness, and use-after-move for non-copy values.
 - Move checking marks owned struct/enum values as moved when they are
-  assigned, passed by value, or returned. Copy types stay usable.
+  assigned, passed by value, returned, or consumed by a method.
 - Full borrow checking is deferred to the next pass.
-- Trait method bodies, method syntax, and dynamic dispatch are deferred.
+- Inherent methods, `&self` receivers, generic impls, default trait methods,
+  and dynamic dispatch are deferred.
 
-Planned next: trait methods and method calls, references and borrow
-checking, then a small C backend.
+Planned next: inherent methods and `&self`, references and borrow checking,
+then a small C backend.

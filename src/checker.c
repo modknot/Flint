@@ -18,6 +18,7 @@ typedef struct Scope {
 typedef struct {
     const char *name;
     Type *type;
+    const char *trait_name;
 } GenericBinding;
 
 typedef struct {
@@ -122,6 +123,14 @@ static Type *generic_lookup(GenericEnv *env, const char *name) {
     return NULL;
 }
 
+static GenericBinding *generic_binding_lookup(GenericEnv *env, const char *name) {
+    if (!env) return NULL;
+    for (int i = 0; i < env->count; i++) {
+        if (strcmp(env->items[i].name, name) == 0) return &env->items[i];
+    }
+    return NULL;
+}
+
 static void validate_type_params(Checker *checker, TypeParam *params, int count,
                                  bool allow_bounds) {
     for (int i = 0; i < count; i++) {
@@ -150,6 +159,7 @@ static GenericEnv make_param_env(TypeParam *params, int count) {
         }
         env.items[i].name = params[i].name;
         env.items[i].type = ty_param(params[i].name);
+        env.items[i].trait_name = params[i].trait_name;
     }
     return env;
 }
@@ -172,8 +182,29 @@ static GenericEnv bind_type_args(TypeParam *params, int param_count,
     for (int i = 0; i < param_count; i++) {
         env.items[i].name = params[i].name;
         env.items[i].type = args[i];
+        env.items[i].trait_name = params[i].trait_name;
     }
     return env;
+}
+
+static GenericEnv make_self_env(Type *self_type) {
+    GenericEnv env;
+    memset(&env, 0, sizeof(env));
+    env.items = xcalloc(1, sizeof(GenericBinding));
+    env.count = 1;
+    env.items[0].name = "Self";
+    env.items[0].type = self_type;
+    return env;
+}
+
+static FnDecl *find_method_in_trait(TraitDecl *trait, const char *name) {
+    if (!trait) return NULL;
+    for (int i = 0; i < trait->method_count; i++) {
+        if (strcmp(trait->methods[i].name, name) == 0) {
+            return &trait->methods[i];
+        }
+    }
+    return NULL;
 }
 
 static void declare_var(Scope *scope, const char *name, Type *type, int is_mut, Loc loc) {
@@ -195,8 +226,10 @@ static Type *resolve_type(Checker *checker, Type *type, Loc loc) {
         case TY_VOID:
         case TY_ERROR:
             return type;
-        case TY_PARAM:
-            return type;
+        case TY_PARAM: {
+            Type *bound = generic_lookup(checker->generics, type->name);
+            return bound ? bound : type;
+        }
         case TY_NAMED: {
             Type *bound = generic_lookup(checker->generics, type->name);
             if (bound) {
@@ -534,6 +567,85 @@ static Type *check_call(Checker *checker, Expr *expr) {
     return substitute_type(fn->return_type, &fn_env);
 }
 
+static Type *check_method_call(Checker *checker, Expr *expr) {
+    Type *receiver = check_expr(checker, expr->as.method_call.base);
+    FnDecl *method = NULL;
+    TraitDecl *trait = NULL;
+    int matches = 0;
+
+    if (receiver->kind == TY_PARAM) {
+        GenericBinding *binding = generic_binding_lookup(checker->generics,
+                                                         receiver->name);
+        if (!binding || !binding->trait_name) {
+            fail_at(expr->loc, "type parameter '%s' has no trait bound for method '%s'",
+                    receiver->name, expr->as.method_call.method);
+        }
+        trait = find_trait(checker->program, binding->trait_name);
+        if (!trait) {
+            fail_at(expr->loc, "unknown trait '%s'", binding->trait_name);
+        }
+        method = find_method_in_trait(trait, expr->as.method_call.method);
+        if (!method) {
+            fail_at(expr->loc, "trait '%s' has no method '%s'",
+                    trait->name, expr->as.method_call.method);
+        }
+        matches = 1;
+    } else if (receiver->kind == TY_NAMED || receiver->kind == TY_PRIMITIVE) {
+        for (int i = 0; i < checker->program->impl_count; i++) {
+            ImplDecl *candidate = &checker->program->impls[i];
+            if (!type_equal(candidate->target, receiver)) continue;
+            for (int m = 0; m < candidate->method_count; m++) {
+                if (strcmp(candidate->methods[m].name,
+                           expr->as.method_call.method) == 0) {
+                    matches++;
+                    method = &candidate->methods[m];
+                }
+            }
+        }
+        if (matches == 0) {
+            fail_at(expr->loc, "no method '%s' for type '%s'",
+                    expr->as.method_call.method, type_label(receiver));
+        }
+        if (matches > 1) {
+            fail_at(expr->loc, "ambiguous method '%s' for type '%s'",
+                    expr->as.method_call.method, type_label(receiver));
+        }
+    } else {
+        fail_at(expr->loc, "method call requires a struct, enum, or primitive receiver");
+    }
+
+    if (!method || method->param_count == 0 || !method->params[0].is_self) {
+        fail_at(expr->loc, "method '%s' must take self as its first parameter",
+                expr->as.method_call.method);
+    }
+
+    GenericEnv self_env = make_self_env(receiver);
+    Type *self_type = substitute_type(method->params[0].type, &self_env);
+    if (!is_assignable(receiver, self_type)) {
+        fail_at(expr->loc, "receiver type mismatch for method '%s'",
+                expr->as.method_call.method);
+    }
+
+    int expected_args = method->param_count - 1;
+    if (expr->as.method_call.count != expected_args) {
+        fail_at(expr->loc, "method '%s' expects %d argument%s, got %d",
+                expr->as.method_call.method, expected_args,
+                expected_args == 1 ? "" : "s", expr->as.method_call.count);
+    }
+    for (int i = 0; i < expr->as.method_call.count; i++) {
+        Type *arg = check_expr(checker, expr->as.method_call.args[i]);
+        Type *expected = substitute_type(method->params[i + 1].type, &self_env);
+        if (!is_assignable(arg, expected)) {
+            fail_at(expr->as.method_call.args[i]->loc,
+                    "argument %d of method '%s' has type mismatch",
+                    i + 1, expr->as.method_call.method);
+        }
+        mark_moved(checker, expr->as.method_call.args[i], arg);
+    }
+    mark_moved(checker, expr->as.method_call.base, receiver);
+    return substitute_type(method->return_type, &self_env);
+}
+
 static Type *check_field(Checker *checker, Expr *expr) {
     Type *base = check_expr(checker, expr->as.field.base);
     if (base->kind != TY_NAMED) {
@@ -694,6 +806,9 @@ static Type *check_expr(Checker *checker, Expr *expr) {
         case EXPR_CALL:
             type = check_call(checker, expr);
             break;
+        case EXPR_METHOD_CALL:
+            type = check_method_call(checker, expr);
+            break;
         case EXPR_FIELD:
             type = check_field(checker, expr);
             break;
@@ -837,7 +952,8 @@ static void check_function(Checker *checker, FnDecl *fn) {
         }
         Type *param_type = resolve_type(checker, fn->params[i].type,
                                         fn->params[i].loc);
-        declare_var(checker->scope, fn->params[i].name, param_type, 1,
+        declare_var(checker->scope, fn->params[i].name, param_type,
+                    fn->params[i].is_self ? 0 : 1,
                     fn->params[i].loc);
     }
 
@@ -850,6 +966,109 @@ static void check_function(Checker *checker, FnDecl *fn) {
     checker->scope = scope.parent;
     checker->generics = NULL;
     checker->current_fn = NULL;
+}
+
+static void check_method_signature(Checker *checker, FnDecl *method,
+                                   Type *self_type, int is_trait) {
+    if (method->type_param_count > 0) {
+        fail_at(method->loc, "generic methods are not implemented in v0.1");
+    }
+    if (method->param_count == 0 || !method->params[0].is_self) {
+        fail_at(method->loc, "method '%s' must take self as its first parameter",
+                method->name);
+    }
+    if (is_trait && method->body) {
+        fail_at(method->loc, "trait methods cannot have bodies in v0.1");
+    }
+    if (!is_trait && !method->body) {
+        fail_at(method->loc, "impl method '%s' requires a body", method->name);
+    }
+
+    GenericEnv env = make_self_env(self_type);
+    checker->generics = &env;
+    for (int i = 0; i < method->param_count; i++) {
+        if (method->params[i].is_self && i != 0) {
+            fail_at(method->params[i].loc,
+                    "self must be the first parameter of a method");
+        }
+        for (int j = 0; j < i; j++) {
+            if (strcmp(method->params[i].name, method->params[j].name) == 0) {
+                fail_at(method->params[i].loc, "duplicate parameter '%s'",
+                        method->params[i].name);
+            }
+        }
+        method->params[i].type = resolve_type(checker, method->params[i].type,
+                                              method->params[i].loc);
+    }
+    method->return_type = resolve_type(checker, method->return_type, method->loc);
+    checker->generics = NULL;
+}
+
+static void check_trait_methods(Checker *checker, TraitDecl *trait) {
+    for (int i = 0; i < trait->method_count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(trait->methods[i].name, trait->methods[j].name) == 0) {
+                fail_at(trait->methods[i].loc, "duplicate method '%s' in trait '%s'",
+                        trait->methods[i].name, trait->name);
+            }
+        }
+        check_method_signature(checker, &trait->methods[i],
+                               ty_param("Self"), 1);
+    }
+}
+
+static void check_impl_methods(Checker *checker, ImplDecl *impl, TraitDecl *trait) {
+    for (int i = 0; i < impl->method_count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(impl->methods[i].name, impl->methods[j].name) == 0) {
+                fail_at(impl->methods[i].loc, "duplicate method '%s' in impl",
+                        impl->methods[i].name);
+            }
+        }
+        FnDecl *trait_method = find_method_in_trait(trait, impl->methods[i].name);
+        if (!trait_method) {
+            fail_at(impl->methods[i].loc,
+                    "trait '%s' has no method '%s'",
+                    trait->name, impl->methods[i].name);
+        }
+        check_method_signature(checker, &impl->methods[i], impl->target, 0);
+        if (impl->methods[i].param_count != trait_method->param_count) {
+            fail_at(impl->methods[i].loc,
+                    "method '%s' does not match trait '%s' parameter count",
+                    impl->methods[i].name, trait->name);
+        }
+        GenericEnv trait_env = make_self_env(impl->target);
+        for (int p = 0; p < trait_method->param_count; p++) {
+            Type *expected = substitute_type(trait_method->params[p].type,
+                                             &trait_env);
+            if (!type_equal(impl->methods[i].params[p].type, expected)) {
+                fail_at(impl->methods[i].params[p].loc,
+                        "method '%s' parameter %d does not match trait '%s'",
+                        impl->methods[i].name, p + 1, trait->name);
+            }
+        }
+        Type *expected_return = substitute_type(trait_method->return_type,
+                                                &trait_env);
+        if (!type_equal(impl->methods[i].return_type, expected_return)) {
+            fail_at(impl->methods[i].loc,
+                    "method '%s' return type does not match trait '%s'",
+                    impl->methods[i].name, trait->name);
+        }
+    }
+
+    for (int i = 0; i < trait->method_count; i++) {
+        int found = 0;
+        for (int j = 0; j < impl->method_count; j++) {
+            if (strcmp(trait->methods[i].name, impl->methods[j].name) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            fail_at(impl->loc, "impl of trait '%s' is missing method '%s'",
+                    trait->name, trait->methods[i].name);
+        }
+    }
 }
 
 static void check_declarations(Checker *checker) {
@@ -924,6 +1143,10 @@ static void check_declarations(Checker *checker) {
         GenericEnv env = make_param_env(fn->type_params, fn->type_param_count);
         checker->generics = &env;
         for (int p = 0; p < fn->param_count; p++) {
+            if (fn->params[p].is_self) {
+                fail_at(fn->params[p].loc,
+                        "self parameter is only allowed in trait and impl methods");
+            }
             fn->params[p].type = resolve_type(checker, fn->params[p].type,
                                               fn->params[p].loc);
         }
@@ -938,11 +1161,13 @@ static void check_declarations(Checker *checker) {
                         program->traits[i].name);
             }
         }
+        check_trait_methods(checker, &program->traits[i]);
     }
 
     for (int i = 0; i < program->impl_count; i++) {
         ImplDecl *impl = &program->impls[i];
-        if (!find_trait(program, impl->trait_name)) {
+        TraitDecl *trait = find_trait(program, impl->trait_name);
+        if (!trait) {
             fail_at(impl->loc, "unknown trait '%s'", impl->trait_name);
         }
         impl->target = resolve_type(checker, impl->target, impl->loc);
@@ -956,6 +1181,7 @@ static void check_declarations(Checker *checker) {
                         impl->trait_name, type_label(impl->target));
             }
         }
+        check_impl_methods(checker, impl, trait);
     }
 }
 
@@ -969,5 +1195,11 @@ void check_program(Program *program) {
     check_declarations(&checker);
     for (int i = 0; i < program->function_count; i++) {
         check_function(&checker, &program->functions[i]);
+    }
+    for (int i = 0; i < program->impl_count; i++) {
+        ImplDecl *impl = &program->impls[i];
+        for (int m = 0; m < impl->method_count; m++) {
+            check_function(&checker, &impl->methods[m]);
+        }
     }
 }

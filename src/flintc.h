@@ -152,6 +152,7 @@ typedef enum {
     EXPR_BINARY,
     EXPR_UNARY,
     EXPR_CALL,
+    EXPR_METHOD_CALL,
     EXPR_FIELD,
     EXPR_INDEX,
     EXPR_STRUCT_LIT,
@@ -224,6 +225,13 @@ typedef struct {
 
 typedef struct {
     Expr *base;
+    const char *method;
+    Expr **args;
+    int count;
+} MethodCallExpr;
+
+typedef struct {
+    Expr *base;
     const char *field;
 } FieldExpr;
 
@@ -260,6 +268,7 @@ struct Expr {
         BinaryExpr binary;
         UnaryExpr unary;
         CallExpr call;
+        MethodCallExpr method_call;
         FieldExpr field;
         IndexExpr index;
         StructLitExpr struct_lit;
@@ -334,6 +343,7 @@ struct Stmt {
 typedef struct {
     const char *name;
     Type *type;
+    int is_self;
     Loc loc;
 } Param;
 
@@ -387,12 +397,16 @@ typedef struct {
 
 typedef struct {
     const char *name;
+    FnDecl *methods;
+    int method_count;
     Loc loc;
 } TraitDecl;
 
 typedef struct {
     const char *trait_name;
     Type *target;
+    FnDecl *methods;
+    int method_count;
     Loc loc;
 } ImplDecl;
 

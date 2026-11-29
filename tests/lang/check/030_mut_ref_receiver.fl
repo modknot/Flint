@@ -1,0 +1,18 @@
+struct Counter {
+    value: i64,
+}
+
+impl Counter {
+    fn bump(&mut self) -> i64 {
+        return self.value + 1;
+    }
+}
+
+fn bump_it(c: &mut Counter) -> i64 {
+    return c.bump();
+}
+
+fn main() -> i64 {
+    let mut c: Counter = Counter { value: 1 };
+    return bump_it(&mut c);
+}

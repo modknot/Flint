@@ -1,0 +1,14 @@
+struct Counter {
+    value: i64,
+}
+
+impl Counter {
+    fn bump(&mut self) -> i64 {
+        return self.value;
+    }
+}
+
+fn main() -> i64 {
+    let c: Counter = Counter { value: 1 };
+    return c.bump();
+}

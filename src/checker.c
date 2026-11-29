@@ -72,6 +72,7 @@ static TraitDecl *find_trait(Program *program, const char *name) {
 static bool type_implements(Program *program, Type *type, const char *trait_name) {
     for (int i = 0; i < program->impl_count; i++) {
         ImplDecl *impl = &program->impls[i];
+        if (!impl->trait_name) continue;
         if (strcmp(impl->trait_name, trait_name) == 0 &&
             type_equal(impl->target, type)) {
             return true;
@@ -567,20 +568,38 @@ static Type *check_call(Checker *checker, Expr *expr) {
     return substitute_type(fn->return_type, &fn_env);
 }
 
-static Type *check_method_call(Checker *checker, Expr *expr) {
-    Type *receiver = check_expr(checker, expr->as.method_call.base);
-    FnDecl *method = NULL;
-    TraitDecl *trait = NULL;
-    int matches = 0;
+static bool is_mutable_place(Checker *checker, Expr *expr) {
+    if (!expr) return false;
+    if (expr->kind == EXPR_VAR) {
+        Var *var = lookup_var(checker->scope, expr->as.var_name);
+        return var && var->is_mut;
+    }
+    if (expr->kind == EXPR_FIELD) {
+        return is_mutable_place(checker, expr->as.field.base);
+    }
+    return false;
+}
 
-    if (receiver->kind == TY_PARAM) {
+static Type *check_method_call(Checker *checker, Expr *expr) {
+    Type *actual_receiver = check_expr(checker, expr->as.method_call.base);
+    Type *lookup_type = actual_receiver;
+    int receiver_is_ref = 0;
+    int receiver_ref_mut = 0;
+    if (actual_receiver->kind == TY_REFERENCE) {
+        receiver_is_ref = 1;
+        receiver_ref_mut = actual_receiver->is_mut;
+        lookup_type = actual_receiver->element;
+    }
+
+    FnDecl *method = NULL;
+    if (lookup_type->kind == TY_PARAM) {
         GenericBinding *binding = generic_binding_lookup(checker->generics,
-                                                         receiver->name);
+                                                         lookup_type->name);
         if (!binding || !binding->trait_name) {
             fail_at(expr->loc, "type parameter '%s' has no trait bound for method '%s'",
-                    receiver->name, expr->as.method_call.method);
+                    lookup_type->name, expr->as.method_call.method);
         }
-        trait = find_trait(checker->program, binding->trait_name);
+        TraitDecl *trait = find_trait(checker->program, binding->trait_name);
         if (!trait) {
             fail_at(expr->loc, "unknown trait '%s'", binding->trait_name);
         }
@@ -589,26 +608,43 @@ static Type *check_method_call(Checker *checker, Expr *expr) {
             fail_at(expr->loc, "trait '%s' has no method '%s'",
                     trait->name, expr->as.method_call.method);
         }
-        matches = 1;
-    } else if (receiver->kind == TY_NAMED || receiver->kind == TY_PRIMITIVE) {
+    } else if (lookup_type->kind == TY_NAMED || lookup_type->kind == TY_PRIMITIVE) {
+        FnDecl *inherent_method = NULL;
+        FnDecl *trait_method = NULL;
+        int inherent_matches = 0;
+        int trait_matches = 0;
         for (int i = 0; i < checker->program->impl_count; i++) {
             ImplDecl *candidate = &checker->program->impls[i];
-            if (!type_equal(candidate->target, receiver)) continue;
+            if (!type_equal(candidate->target, lookup_type)) continue;
             for (int m = 0; m < candidate->method_count; m++) {
                 if (strcmp(candidate->methods[m].name,
-                           expr->as.method_call.method) == 0) {
-                    matches++;
-                    method = &candidate->methods[m];
+                           expr->as.method_call.method) != 0) {
+                    continue;
+                }
+                if (!candidate->trait_name) {
+                    inherent_matches++;
+                    inherent_method = &candidate->methods[m];
+                } else {
+                    trait_matches++;
+                    trait_method = &candidate->methods[m];
                 }
             }
         }
-        if (matches == 0) {
+        if (inherent_matches > 0) {
+            if (inherent_matches > 1) {
+                fail_at(expr->loc, "ambiguous inherent method '%s' for type '%s'",
+                        expr->as.method_call.method, type_label(lookup_type));
+            }
+            method = inherent_method;
+        } else if (trait_matches > 0) {
+            if (trait_matches > 1) {
+                fail_at(expr->loc, "ambiguous method '%s' for type '%s'",
+                        expr->as.method_call.method, type_label(lookup_type));
+            }
+            method = trait_method;
+        } else {
             fail_at(expr->loc, "no method '%s' for type '%s'",
-                    expr->as.method_call.method, type_label(receiver));
-        }
-        if (matches > 1) {
-            fail_at(expr->loc, "ambiguous method '%s' for type '%s'",
-                    expr->as.method_call.method, type_label(receiver));
+                    expr->as.method_call.method, type_label(lookup_type));
         }
     } else {
         fail_at(expr->loc, "method call requires a struct, enum, or primitive receiver");
@@ -619,11 +655,38 @@ static Type *check_method_call(Checker *checker, Expr *expr) {
                 expr->as.method_call.method);
     }
 
-    GenericEnv self_env = make_self_env(receiver);
+    GenericEnv self_env = make_self_env(lookup_type);
     Type *self_type = substitute_type(method->params[0].type, &self_env);
-    if (!is_assignable(receiver, self_type)) {
-        fail_at(expr->loc, "receiver type mismatch for method '%s'",
-                expr->as.method_call.method);
+    int by_value = 0;
+    if (self_type->kind == TY_REFERENCE) {
+        if (!type_equal(self_type->element, lookup_type)) {
+            fail_at(expr->loc, "receiver type mismatch for method '%s'",
+                    expr->as.method_call.method);
+        }
+        if (self_type->is_mut) {
+            if (receiver_is_ref) {
+                if (!receiver_ref_mut) {
+                    fail_at(expr->loc,
+                            "method '%s' requires a mutable receiver",
+                            expr->as.method_call.method);
+                }
+            } else if (!is_mutable_place(checker, expr->as.method_call.base)) {
+                fail_at(expr->loc,
+                        "method '%s' requires a mutable receiver",
+                        expr->as.method_call.method);
+            }
+        }
+    } else {
+        if (!type_equal(self_type, lookup_type)) {
+            fail_at(expr->loc, "receiver type mismatch for method '%s'",
+                    expr->as.method_call.method);
+        }
+        if (receiver_is_ref) {
+            fail_at(expr->loc,
+                    "method '%s' takes self by value and cannot be called through a reference",
+                    expr->as.method_call.method);
+        }
+        by_value = 1;
     }
 
     int expected_args = method->param_count - 1;
@@ -642,12 +705,17 @@ static Type *check_method_call(Checker *checker, Expr *expr) {
         }
         mark_moved(checker, expr->as.method_call.args[i], arg);
     }
-    mark_moved(checker, expr->as.method_call.base, receiver);
+    if (by_value) {
+        mark_moved(checker, expr->as.method_call.base, lookup_type);
+    }
     return substitute_type(method->return_type, &self_env);
 }
 
 static Type *check_field(Checker *checker, Expr *expr) {
     Type *base = check_expr(checker, expr->as.field.base);
+    if (base->kind == TY_REFERENCE) {
+        base = base->element;
+    }
     if (base->kind != TY_NAMED) {
         fail_at(expr->loc, "field access requires a struct");
     }
@@ -1071,6 +1139,18 @@ static void check_impl_methods(Checker *checker, ImplDecl *impl, TraitDecl *trai
     }
 }
 
+static void check_inherent_impl_methods(Checker *checker, ImplDecl *impl) {
+    for (int i = 0; i < impl->method_count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(impl->methods[i].name, impl->methods[j].name) == 0) {
+                fail_at(impl->methods[i].loc, "duplicate method '%s' in inherent impl",
+                        impl->methods[i].name);
+            }
+        }
+        check_method_signature(checker, &impl->methods[i], impl->target, 0);
+    }
+}
+
 static void check_declarations(Checker *checker) {
     Program *program = checker->program;
 
@@ -1166,22 +1246,36 @@ static void check_declarations(Checker *checker) {
 
     for (int i = 0; i < program->impl_count; i++) {
         ImplDecl *impl = &program->impls[i];
-        TraitDecl *trait = find_trait(program, impl->trait_name);
-        if (!trait) {
-            fail_at(impl->loc, "unknown trait '%s'", impl->trait_name);
+        TraitDecl *trait = NULL;
+        if (impl->trait_name) {
+            trait = find_trait(program, impl->trait_name);
+            if (!trait) {
+                fail_at(impl->loc, "unknown trait '%s'", impl->trait_name);
+            }
         }
         impl->target = resolve_type(checker, impl->target, impl->loc);
         if (impl->target->kind == TY_PARAM) {
             fail_at(impl->loc, "impl target cannot be a bare type parameter");
         }
         for (int j = 0; j < i; j++) {
-            if (strcmp(program->impls[j].trait_name, impl->trait_name) == 0 &&
-                type_equal(program->impls[j].target, impl->target)) {
+            ImplDecl *previous = &program->impls[j];
+            if (impl->trait_name && previous->trait_name &&
+                strcmp(previous->trait_name, impl->trait_name) == 0 &&
+                type_equal(previous->target, impl->target)) {
                 fail_at(impl->loc, "duplicate impl of trait '%s' for '%s'",
                         impl->trait_name, type_label(impl->target));
             }
+            if (!impl->trait_name && !previous->trait_name &&
+                type_equal(previous->target, impl->target)) {
+                fail_at(impl->loc, "duplicate inherent impl for '%s'",
+                        type_label(impl->target));
+            }
         }
-        check_impl_methods(checker, impl, trait);
+        if (trait) {
+            check_impl_methods(checker, impl, trait);
+        } else {
+            check_inherent_impl_methods(checker, impl);
+        }
     }
 }
 

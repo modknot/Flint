@@ -245,6 +245,22 @@ static bool token_is_self(Token *token) {
     return token->length == 4 && memcmp(token->text, "self", 4) == 0;
 }
 
+static bool parser_at_self_param(Parser *parser, int *is_ref, int *is_mut) {
+    int offset = 0;
+    *is_ref = 0;
+    *is_mut = 0;
+    if (parser_peek(parser)->kind == TOK_AMP) {
+        *is_ref = 1;
+        offset = 1;
+        if (parser_peek_n(parser, 1)->kind == TOK_KW_MUT) {
+            *is_mut = 1;
+            offset = 2;
+        }
+    }
+    Token *token = parser_peek_n(parser, offset);
+    return token->kind == TOK_IDENT && token_is_self(token);
+}
+
 static Pattern *new_pattern(PatternKind kind, Loc loc) {
     Pattern *pattern = xcalloc(1, sizeof(Pattern));
     pattern->kind = kind;
@@ -753,10 +769,15 @@ static FnDecl parse_function_common(Parser *parser, bool allow_signature) {
         while (true) {
             Param param;
             memset(&param, 0, sizeof(param));
-            if (parser_check(parser, TOK_IDENT) && token_is_self(parser_peek(parser))) {
+            int self_ref = 0;
+            int self_mut = 0;
+            if (parser_at_self_param(parser, &self_ref, &self_mut)) {
+                if (self_ref) parser_advance(parser);
+                if (self_mut) parser_advance(parser);
                 Token *self = parser_advance(parser);
                 param.name = "self";
-                param.type = ty_param("Self");
+                param.type = self_ref ? ty_reference(ty_param("Self"), self_mut)
+                                      : ty_param("Self");
                 param.is_self = 1;
                 param.loc = self->loc;
             } else {
@@ -814,14 +835,27 @@ static TraitDecl parse_trait(Parser *parser) {
 
 static ImplDecl parse_impl(Parser *parser) {
     Token *keyword = parser_expect(parser, TOK_KW_IMPL, "'impl'");
-    Token *trait_name = parser_expect_ident(parser, "trait name");
-    parser_expect(parser, TOK_KW_FOR, "'for'");
-    Type *target = parse_type(parser);
     ImplDecl decl;
     memset(&decl, 0, sizeof(decl));
-    decl.trait_name = token_name(trait_name);
-    decl.target = target;
     decl.loc = keyword->loc;
+
+    int start = parser->pos;
+    if (parser_check(parser, TOK_IDENT)) {
+        parser_advance(parser);
+        if (parser_match(parser, TOK_KW_FOR)) {
+            decl.trait_name = token_name(&parser->tokens[start]);
+            decl.target = parse_type(parser);
+        } else {
+            parser->pos = start;
+            decl.trait_name = NULL;
+            decl.target = parse_type(parser);
+        }
+    } else {
+        parser->pos = start;
+        decl.trait_name = NULL;
+        decl.target = parse_type(parser);
+    }
+
     parser_expect(parser, TOK_LBRACE, "'{'");
     while (!parser_check(parser, TOK_RBRACE)) {
         FnDecl method = parse_function_common(parser, false);

@@ -27,9 +27,10 @@ generation with an operating-system-capable core.
 - Values are owned by their binding by default.
 - Assignment and argument passing move a non-copy value.
 - Integer, boolean, pointer, and reference values are copyable.
-- `&T` and `&mut T` are planned; v0.1 reserves their syntax.
+- `&T` and `&mut T` are reference values and are copyable.
 - `unsafe` blocks permit raw pointers and low-level operations.
-- v0.1 implements move checking only. Borrow checking is a later pass.
+- v0.1 implements move checking only. Borrow and lifetime checking is a later
+  pass; references currently have no aliasing or mutation exclusivity analysis.
 
 ## Lexical structure
 
@@ -56,8 +57,8 @@ Composite and low-level:
 ```text
 Name                 named struct or enum
 Name<Type, ...>      generic instantiation
-&T                   shared reference (reserved)
-&mut T               mutable reference (reserved)
+&T                   shared reference
+&mut T               mutable reference
 *T                   raw pointer
 [T; N]               fixed array
 (Type, Type, ...)    tuple (planned)
@@ -151,10 +152,11 @@ Generic function bodies are checked generically. An operation that requires
 a concrete integer or bool (`+`, `<`, `!`) is rejected when the operand is
 still a type parameter. Values of type `T` are treated as non-copy.
 
-## Traits
+## Traits and methods
 
-Traits declare method signatures. Every method takes `self` by value as its
-first parameter and an `impl` supplies the body:
+Traits declare method signatures. Every method takes a receiver as its first
+parameter: `self`, `&self`, or `&mut self`. An `impl` supplies the body and
+must use the same receiver form as the trait:
 
 ```flint
 struct Point {
@@ -162,11 +164,11 @@ struct Point {
 }
 
 trait Show {
-    fn show(self) -> i64;
+    fn show(&self) -> i64;
 }
 
 impl Show for Point {
-    fn show(self) -> i64 {
+    fn show(&self) -> i64 {
         return self.x;
     }
 }
@@ -175,17 +177,37 @@ let p: Point = Point { x: 7 };
 p.show();
 ```
 
-Trait methods are statically dispatched. A concrete receiver resolves to the
-matching `impl` method. A generic receiver `T` resolves through its trait
-bound:
+Inherent methods are declared in an `impl Type { ... }` block. They do not
+belong to a trait and take precedence over trait methods with the same name:
 
 ```flint
-fn show_it<T: Show>(x: T) -> i64 {
+impl Point {
+    fn get(&self) -> i64 {
+        return self.x;
+    }
+}
+
+let n: i64 = p.get();
+```
+
+Method calls are statically dispatched. A concrete receiver resolves to an
+inherent method first, then to a trait `impl`. A generic receiver `T` resolves
+through its trait bound:
+
+```flint
+fn show_it<T: Show>(x: &T) -> i64 {
     return x.show();
 }
 
-show_it::<Point>(p);
+show_it::<Point>(&p);
 ```
+
+Calling `&self` or `&mut self` on a value is accepted without an explicit
+`&` or `&mut` expression; the checker applies the receiver requirement directly.
+A `&mut self` method requires a mutable value receiver or a `&mut` reference;
+a shared reference cannot call it. A by-value `self` method cannot be called
+through a reference. Field access through a reference auto-dereferences one
+level.
 
 At a generic call site the checker requires an `impl` for every concrete
 type argument. A bound on a type parameter that is itself unresolved cannot
@@ -194,15 +216,18 @@ functions only; bounds on generic structs and enums are rejected in v0.1.
 
 Limits in this slice:
 
-- `self` is by value only; `&self` and `&mut self` are not implemented.
-- Methods are trait methods only; inherent `impl Type` blocks are not
+- `self`, `&self`, and `&mut self` are supported; lifetimes and borrow
+  exclusivity are not checked.
+- `impl` targets must be concrete instantiations; `impl<T> Box<T>` is not
   implemented.
-- `impl` targets must be concrete types; generic impls are not implemented.
+- Duplicate inherent impls for the same target are rejected; one inherent
+  impl per target is accepted in v0.1.
 - Trait methods cannot have default bodies, and every declared method must
   be implemented.
-- Generic methods, method overloading, and dynamic dispatch are not
-  implemented.
-- Calling a method with a non-copy receiver moves it, following move rules.
+- Generic methods, method overloading, associated functions without a
+  receiver, and dynamic dispatch are not implemented.
+- Calling a method with a non-copy by-value receiver moves it, following
+  move rules.
 
 ## Type rules
 
@@ -210,9 +235,12 @@ Limits in this slice:
 - `&&`, `||`, `!` require `bool`.
 - `==` and `!=` require equal operand types.
 - Function calls check arity and argument types.
-- Method calls check trait method availability, arity, argument types, and
-  receiver type.
+- Method calls check method availability, arity, argument types, and
+  receiver type and mutability.
+- Inherent methods take precedence over trait methods.
 - A by-value method call moves a non-copy receiver.
+- A `&mut self` call requires a mutable receiver; a by-value method cannot be
+  called through a reference.
 - Struct literals must initialize every field exactly once.
 - Enum variants must receive the declared payload arity and types.
 - Generic declarations must use every type argument at instantiation sites.
@@ -237,16 +265,18 @@ Implemented by the current front end:
 - `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
   `match` over enums with variant and wildcard patterns.
 - Generic functions, structs, and enums with explicit type arguments.
-- Traits with method signatures, `impl` bodies, static method dispatch, and
-  generic trait bounds.
-- Calls, method calls, field access, indexing, struct and enum construction.
+- Traits with `self`, `&self`, and `&mut self` method signatures, `impl`
+  bodies, static method dispatch, and generic trait bounds.
+- Inherent `impl Type` methods, including `impl Box<i64>` concrete generic
+  targets; inherent methods win over trait methods.
+- Calls, method calls, field access through references, indexing, struct and
+  enum construction.
 - Basic type checking, duplicate/undefined-name checks, enum match
   exhaustiveness, and use-after-move for non-copy values.
 - Move checking marks owned struct/enum values as moved when they are
-  assigned, passed by value, returned, or consumed by a method.
-- Full borrow checking is deferred to the next pass.
-- Inherent methods, `&self` receivers, generic impls, default trait methods,
-  and dynamic dispatch are deferred.
+  assigned, passed by value, returned, or consumed by a by-value method.
+- Full borrow and lifetime checking is deferred to the next pass.
+- Generic impls, default trait methods, associated functions without a
+  receiver, and dynamic dispatch are deferred.
 
-Planned next: inherent methods and `&self`, references and borrow checking,
-then a small C backend.
+Planned next: borrow checking, then a small C backend.

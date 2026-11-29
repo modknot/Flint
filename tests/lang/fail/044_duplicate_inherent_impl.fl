@@ -1,0 +1,15 @@
+struct Point {
+    x: i64,
+}
+
+impl Point {
+    fn a(&self) -> i64 {
+        return self.x;
+    }
+}
+
+impl Point {
+    fn b(&self) -> i64 {
+        return self.x;
+    }
+}

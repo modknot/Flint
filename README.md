@@ -18,18 +18,20 @@ Language v0.1 front end:
 - Accepts `struct`, `enum`, `fn`, `let`, assignment, `return`, `if`, `while`,
   and `match` over enums.
 - Supports generic functions, structs, and enums with explicit type arguments.
-- Supports traits with method signatures and static dispatch:
-  `trait Show { fn show(self) -> i64; }`,
+- Supports traits with `self`, `&self`, and `&mut self` method signatures
+  and static dispatch: `trait Show { fn show(&self) -> i64; }`,
   `impl Show for Point { ... }`, and `value.show()`.
+- Supports inherent methods in `impl Type { ... }` blocks, including concrete
+  generic targets such as `impl Box<i64>`. Inherent methods take precedence
+  over trait methods with the same name.
 - Supports trait bounds on generic functions, including calls through `T`.
-- Checks calls, method calls, field access, indexing, struct/enum
-  construction, argument types, return types, duplicate names, missing
-  returns, enum match exhaustiveness, use-after-move for non-copy values,
-  trait method signatures, and trait bounds.
+- Checks calls, method calls, field access through references, indexing,
+  struct/enum construction, argument types, return types, receiver mutability,
+  duplicate names, missing returns, enum match exhaustiveness, use-after-move
+  for non-copy values, trait method signatures, and trait bounds.
 - Reports line/column diagnostics.
-- Test corpus: `tests/lang/check` and `tests/lang/fail` (63 cases).
-- No code generation yet. Inherent methods, references, and borrow checking
-  are later passes.
+- Test corpus: `tests/lang/check` and `tests/lang/fail` (75 cases).
+- No code generation yet. Borrow and lifetime checking are later passes.
 
 Bootstrap track:
 
@@ -56,7 +58,7 @@ pwsh -NoProfile -File build-lang.ps1
 Expected tail:
 
 ```text
-[lang] 63 passed, 0 failed
+[lang] 75 passed, 0 failed
 ```
 
 C seed bootstrap:
@@ -79,7 +81,7 @@ src/flintc.h          shared declarations: tokens, types, AST, entry points
 src/lexer.c           lexer and token table
 src/types.c           type construction and comparison
 src/parser.c          recursive-descent parser and AST construction
-src/checker.c         name resolution and basic type checking
+src/checker.c         name resolution, type checking, move checking
 src/diag.c            diagnostics
 src/util.c            allocation and string helpers
 src/main.c            CLI: flintc --check <file.fl>
@@ -94,8 +96,7 @@ docs/language-v0.1.md language v0.1 surface and rules
 
 ## Next
 
-- Add inherent methods and `&self` receivers.
-- Add references and borrow checking.
+- Add borrow checking for `&T` and `&mut T` values.
 - Add a small C backend and a freestanding target plan.
 - Grow the C seed only as far as needed to compile the Flint compiler.
 - Run stage1 -> stage2 -> stage3 and require stage2 == stage3.

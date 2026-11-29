@@ -1,0 +1,14 @@
+struct Point {
+    x: i64,
+}
+
+impl Point {
+    fn get(&self) -> i64 {
+        return self.x;
+    }
+}
+
+fn main() -> i64 {
+    let p: Point = Point { x: 7 };
+    return p.get();
+}
